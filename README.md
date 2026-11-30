@@ -41,7 +41,7 @@ Build from source instead:
 ```bash
 git clone https://github.com/EricTechPro/jarvis.git
 cd jarvis/showcase/tauri
-(cd sidecar && npm ci && npm test)
+(cd sidecar && npm ci --ignore-scripts && npm test)
 ./build.sh
 ```
 

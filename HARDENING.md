@@ -16,13 +16,30 @@ in `showcase/tauri/sidecar/test/hardening-*.test.mjs` (picked up by `npm test`).
 | 4c | "ok wait, no", "go back" and "sure? no" counted as yes | A yes must start with a yes word and contain nothing against it | `safety.mjs` (`isYes`) |
 | 4d | "Skip Allow prompts" auto-approved deletes, pushes and uploads | Risky clicks and commands that delete, push, upload or send always ask | `safety.mjs` (`alwaysAsks`), `tools.mjs` (`confirm`) |
 
-### Known limits after round 1
-- Screenshots and window text don't count as a "local read", so a fetch after only looking at the screen doesn't ask.
-- Shell commands still run unsandboxed (round 2, step 5).
-- Overwriting a file still follows Skip Allow.
+## Round 2 (steps 5–7)
 
-## Round 2 (planned)
-5. Run commands in a sandbox (`sandbox-exec` on macOS) with network off and writes limited to the allowed folders.
-6. Local-model-only mode, and apps that are never screenshotted.
-7. Installers: no quarantine stripping, checksum checks, `npm ci --ignore-scripts`; signed updates.
-8. More tests and docs.
+| # | Change | Where |
+|---|--------|-------|
+| 5 | **Command sandbox (macOS).** Commands run under `sandbox-exec`. Ones that ran without a yes get no network, and can only write in the notes folder, `~/Jarvis`, an agent's folder and temp. Ones you allowed can write anywhere in home *except* protected spots (keys, shell/editor startup files, LaunchAgents, Keychains, `~/bin`, `Jarvis/Data`, `Jarvis/Skills`, read-only folders), and get network only when the command plainly needs it; the Allow prompt then says "It gets network access". A read-only command that needs the network now asks. `JARVIS_SANDBOX=off` turns it off for troubleshooting. | `sandbox.mjs`, `safety.mjs` (`needsNetwork`), `tools.mjs` |
+| 6a | **Local-only mode** (Settings → General). Only local models can be picked; Claude Code and Codex routes are refused; Gemini Live falls back to Classic; only VoiceStudio speaks. As a backstop, the app and agent processes refuse connections to known cloud AI hosts. | `privacy.mjs`, `sidekick.mjs`, `voicemode.mjs`, `agentrun.mjs`, `panel.js` |
+| 6b | **Never-capture apps** (`noCapture` in `Jarvis/Data/settings.json`, empty by default, shown on the General page). Listed apps are never screenshotted, read or acted in, and a whole-screen shot is refused while one has a window open. | `privacy.mjs`, `tools.mjs` |
+| 7 | **Install and build.** Releases publish `<asset>.sha256`; `get.sh` and `get.ps1` refuse a download that doesn't match (or has no checksum, unless `JARVIS_SKIP_CHECKSUM=1`). `get.sh` no longer clears the quarantine flag. CI, release builds and the README use `npm ci --ignore-scripts`. | `get.sh`, `get.ps1`, `.github/workflows/*.yml`, `README.md` |
+
+Tests: `test/sandbox.test.mjs` (on a Mac it also tries writes and network inside the real sandbox) and
+`test/privacy.test.mjs`. On Linux, 107 of 108 sidecar test files pass; `codexrun` fails the same way on the original
+code (an environment issue).
+
+### Settings to know
+- `Jarvis/Data/settings.json`: `"localOnly": true` (or the General page toggle), `"noCapture": ["Microsoft Outlook", "1Password"]`.
+- Environment: `JARVIS_SANDBOX=off` (troubleshooting only), `JARVIS_SKIP_CHECKSUM=1` (installer, not recommended).
+
+### Known limits
+- The sandbox is macOS only; Windows and Linux rely on the command checks alone.
+- Screenshots and window text don't count as a "local read", so a fetch after only looking at the screen doesn't ask.
+- Overwriting a file still follows Skip Allow, and an approved network command is auto-approved when Skip Allow is on.
+- The local-only connection guard matches host names, so it can't see through an HTTP proxy; picking only local models
+  is the main protection.
+- Checksums come from the same GitHub release as the files: they catch corrupted or swapped downloads, not a
+  compromised release. Signed, notarized builds and signed in-app updates need keys only the maintainer can hold.
+- Eric's releases (the installers' default source) don't publish checksums yet, so `get.sh` refuses them unless
+  `JARVIS_SKIP_CHECKSUM=1`. Building from source is unaffected.

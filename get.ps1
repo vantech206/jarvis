@@ -50,6 +50,22 @@
     }
     if (-not (Test-Path $setup) -or (Get-Item $setup).Length -lt 1MB) { throw "download failed: $url" }
 
+    # Hardening: the installer must match the SHA-256 published beside it on the release (<asset>.sha256).
+    $sumFile = "$setup.sha256"
+    try {
+      if ($curl) { & $curl.Source -fsSL "$url.sha256" -o $sumFile; if ($LASTEXITCODE -ne 0) { throw 'no checksum' } }
+      else { Invoke-WebRequest -Uri "$url.sha256" -OutFile $sumFile -UseBasicParsing }
+      $want = ((Get-Content $sumFile -Raw).Trim() -split '\s+')[0].ToLowerInvariant()
+    } catch {
+      if ($env:JARVIS_SKIP_CHECKSUM -eq '1') { Write-Warning 'This release has no checksum file; installing unchecked because JARVIS_SKIP_CHECKSUM=1.'; $want = $null }
+      else { throw "This release has no checksum file ($url.sha256), so the download can't be checked. Set JARVIS_SKIP_CHECKSUM=1 to install anyway." }
+    }
+    if ($want) {
+      $got = (Get-FileHash -Algorithm SHA256 -Path $setup).Hash.ToLowerInvariant()
+      if ($want -ne $got) { throw "The download doesn't match its published checksum (expected $want, got $got). Nothing was installed." }
+      Write-Host "-> checksum ok ($got)"
+    }
+
     # Close a running copy so the installer can replace it (roamies: its program name before the rename).
     $dirs = @((Join-Path $env:LOCALAPPDATA 'Jarvis'), (Join-Path $env:ProgramFiles 'Jarvis'))
     Get-Process -Name jarvis, roamies -ErrorAction SilentlyContinue | Where-Object {
