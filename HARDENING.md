@@ -22,7 +22,7 @@ in `showcase/tauri/sidecar/test/hardening-*.test.mjs` (picked up by `npm test`).
 |---|--------|-------|
 | 5 | **Command sandbox (macOS).** Commands run under `sandbox-exec`. Ones that ran without a yes get no network, and can only write in the notes folder, `~/Jarvis`, an agent's folder and temp. Ones you allowed can write anywhere in home *except* protected spots (keys, shell/editor startup files, LaunchAgents, Keychains, `~/bin`, `Jarvis/Data`, `Jarvis/Skills`, read-only folders), and get network only when the command plainly needs it; the Allow prompt then says "It gets network access". A read-only command that needs the network now asks. `JARVIS_SANDBOX=off` turns it off for troubleshooting. | `sandbox.mjs`, `safety.mjs` (`needsNetwork`), `tools.mjs` |
 | 6a | **Local-only mode** (Settings → General). Only local models can be picked; Claude Code and Codex routes are refused; Gemini Live falls back to Classic; only Mac voices speak. As a backstop, the app and agent processes refuse connections to known cloud AI hosts. | `privacy.mjs`, `sidekick.mjs`, `voicemode.mjs`, `agentrun.mjs`, `panel.js` |
-| 6b | **Never-capture apps** (`noCapture` in `Jarvis/Data/settings.json`, empty by default, shown on the General page). Listed apps are never screenshotted, read or acted in, and a whole-screen shot is refused while one has a window open. | `privacy.mjs`, `tools.mjs` |
+| 6b | **Never-capture apps** (`noCapture` in `Jarvis/Data/settings.json`, empty by default, shown on the General page). Listed apps are never screenshotted, read or acted in, and a whole-screen shot is refused while one has a window open. Optional toggle **Also block my own captures** (General page, `noCaptureAreas`): Ask About an Area (⌃⌥A) and highlight circles are refused when the area shows a listed app (⌃⌥A, whose area isn't known in advance, while a listed app has a window showing). | `privacy.mjs`, `tools.mjs` |
 | 7 | **Install and build.** Releases publish `<asset>.sha256`; `get.sh` and `get.ps1` refuse a download that doesn't match (or has no checksum, unless `JARVIS_SKIP_CHECKSUM=1`). `get.sh` no longer clears the quarantine flag. CI, release builds and the README use `npm ci --ignore-scripts`. | `get.sh`, `get.ps1`, `.github/workflows/*.yml`, `README.md` |
 
 Tests: `test/sandbox.test.mjs` (on a Mac it also tries writes and network inside the real sandbox) and
@@ -32,7 +32,7 @@ code (an environment issue).
 | 6c | **Mac voices replace VoiceStudio.** Spoken replies can use the voices already installed on the Mac (macOS's `say`): no app, no key, nothing leaves the computer. The Speaking page lists the installed voices (Premium and Enhanced marked); Check again re-reads them after downloading more in System Settings → Accessibility → Spoken Content. Older settings that picked VoiceStudio switch to Mac voices. Not offered on Windows or Linux. | `macvoice.mjs`, `speaker.mjs`, `sidekick.mjs`, `about.mjs`, `panel.js`, `onboarding.js` |
 
 ### Settings to know
-- `Jarvis/Data/settings.json`: `"localOnly": true` (or the General page toggle), `"noCapture": ["Microsoft Outlook", "1Password"]`.
+- `Jarvis/Data/settings.json`: `"localOnly": true` (or the General page toggle), `"noCapture": ["Microsoft Outlook", "1Password"]`, `"noCaptureAreas": true` (or its toggle).
 - Environment: `JARVIS_SANDBOX=off` (troubleshooting only), `JARVIS_SKIP_CHECKSUM=1` (installer, not recommended).
 
 ### Known limits
