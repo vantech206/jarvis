@@ -18,6 +18,10 @@
 #   JARVIS_REPO       GitHub owner/repo to download from (default EricTechPro/jarvis)
 #   JARVIS_URL        exact file URL to install instead (file:// works; used for testing)
 #   JARVIS_APP_DIR    folder to install into (default /Applications on macOS, ~/Applications on Linux)
+#   JARVIS_SKIP_CHECKSUM=1  install even when the release has no .sha256 file (not recommended)
+#
+# Hardening: every download is checked against the SHA-256 the release publishes beside it (<asset>.sha256), and
+# nothing is installed when they differ. The script no longer clears macOS's quarantine flag itself.
 #
 # Written for bash 3.2 (stock macOS). The whole script lives in main(), called on the last line, so a
 # download cut off halfway through runs nothing.
@@ -72,8 +76,6 @@ install_macos() {
   rm -rf "$dest/Jarvis.app"
   ditto "$app" "$dest/Jarvis.app" || { hdiutil detach -quiet "$mnt" || true; die "couldn't copy Jarvis.app to $dest."; }
   hdiutil detach -quiet "$mnt" || true
-  # Belt and braces: curl sets no quarantine flag, but clear one if something else did.
-  xattr -dr com.apple.quarantine "$dest/Jarvis.app" 2>/dev/null || true
 
   if [ "$open" -eq 1 ]; then open "$dest/Jarvis.app"; fi
   say "Jarvis is installed in $dest/Jarvis.app"
@@ -115,6 +117,27 @@ EOF
     fi
   fi
   say "Jarvis is installed in $bin"
+}
+
+# Hardening: the download must match the SHA-256 published beside it on the release (<asset>.sha256).
+sha256_of() {
+  if have shasum; then shasum -a 256 "$1" | cut -d' ' -f1
+  elif have sha256sum; then sha256sum "$1" | cut -d' ' -f1
+  else die "neither shasum nor sha256sum is installed, so the download can't be checked." 69
+  fi
+}
+verify_checksum() {
+  local url="$1" file="$2" tmp="$3" want got
+  if [ "${url#file://}" != "$url" ] && [ ! -f "${url#file://}.sha256" ]; then warn "no checksum beside the local file; not checked."; return 0; fi
+  if ! curl -fsSL "$url.sha256" -o "$tmp/sum" 2>/dev/null; then
+    [ "${JARVIS_SKIP_CHECKSUM:-}" = 1 ] && { warn "this release has no checksum file; installing unchecked because JARVIS_SKIP_CHECKSUM=1."; return 0; }
+    die "this release has no checksum file ($url.sha256), so the download can't be checked. Set JARVIS_SKIP_CHECKSUM=1 to install anyway." 1
+  fi
+  want="$(tr -d ' \r\n' < "$tmp/sum" | cut -c1-64 | tr 'A-F' 'a-f')"
+  got="$(sha256_of "$file")"
+  [ "${#want}" -eq 64 ] || die "the checksum file for $url isn't a SHA-256." 1
+  [ "$want" = "$got" ] || die "the download doesn't match its published checksum (expected $want, got $got). Nothing was installed." 1
+  say "-> checksum ok ($got)"
 }
 
 main() {
@@ -163,6 +186,7 @@ main() {
   say "-> downloading $url"
   curl -fL --progress-bar "$url" -o "$tmp/$name" \
     || die "download failed: $url. Check your internet connection, or that the release exists." 1
+  verify_checksum "$url" "$tmp/$name" "$tmp"
 
   if [ "$os" = Darwin ]; then install_macos "$tmp/$name" "$tmp" "$open"
   else install_linux "$tmp/$name" "$open"

@@ -8,6 +8,7 @@ import { CONFIG_PATH, DATA_DIR, JARVIS_DIR } from './datadir.mjs';
 import { Agent } from '@kenkaiiii/gg-agent';
 import { ClaudeCodeAgent, claudeCodeInstaller, closeSpare } from './claudecode.mjs';
 import { codexModels, probeCodex, resolveCodex } from './codex.mjs';
+import { LOCAL_ONLY_REASON, areaRefusal, installLocalOnlyGuard, noCaptureList } from './privacy.mjs';
 import { SAFE, checkDrawAction, checkLink, checkMcpCall, checkOpen, checkRead, checkWrite, isYes, toolLog } from './safety.mjs';
 import { agentsRoot, createAgents, holdAfterLaunch, newsDesk, wantsAgent } from './agents.mjs';
 import { agentEvents, stallWatch } from './agentstream.mjs';
@@ -129,6 +130,9 @@ const DEFAULT_KEYS = process.platform === 'win32'
 const DEFAULT_LOOK = 'jarvis';
 const DEFAULTS = {
   provider: null, model: null, sound: true, allowActions: false, skipAllow: false, voice: true,
+  localOnly: false, // hardening: nothing goes to cloud AI services (privacy.mjs); only local models, no Gemini Live or cloud voices
+  noCapture: [], // hardening: apps never screenshotted or read, by name or bundle id (privacy.mjs)
+  noCaptureAreas: false, // hardening: also refuse areas you capture yourself (⌃⌥A, highlight circles) that show a listed app
   secondBrain: null, // the user's second brain (secondbrain.mjs): { root, raw, context, research, projects, agents }, '' = found in root; null = off
   heavy: { code: '', computer: '', web: '', draw: '', agents: '' }, // hybrid models: a model for each kind of heavy job ('provider:model'), '' = the default model (route.mjs)
   hybrid: false, // the master switch for hybrid models (a model per kind of job, or named in a request)
@@ -145,9 +149,9 @@ const DEFAULTS = {
   liveModel: DEFAULT_LIVE_MODEL, // the Gemini Live model
   replies: 'text', // 'voice': spoken (with Fish Audio or Gemini) as well as shown
   speechLang: 'auto', // the language talking is recognised in (macOS): 'auto' follows the Mac's language list, or a locale like 'ar-SA'
-  tts: 'fish', // which one speaks: 'fish' (Fish Audio), 'gemini' or 'voicestudio' (the VoiceStudio app on this computer)
-  studioSpeak: 'short', // how much VoiceStudio says out loud: 'short', 'medium' or 'full' (it renders slower than real time)
-  studioVoices: {}, // look → its VoiceStudio voice (a saved profile id; none: the selected engine's default voice)
+  tts: 'fish', // which one speaks: 'fish' (Fish Audio), 'gemini' or 'mac' (the voices on this Mac; it replaced 'voicestudio')
+  studioSpeak: 'full', // how much the Mac voice says out loud: 'short', 'medium' or 'full'
+  studioVoices: {}, // look → its Mac voice (a name from `say -v ?`; none: the system voice)
   fishModel: FISH_CHOICES[0].id, // Drama 3 (most expressive) or S2.1 Pro (natural pace, cheaper)
   geminiVoices: {}, // look → the Gemini voice it speaks in, where picked in the setup guide or the panel (else GEMINI_LOOK_VOICES)
   geminiModel: GEMINI_MODEL, // Flash Lite (quick, cheaper) or Flash (studio quality)
@@ -175,7 +179,7 @@ const LOOKS = [
   ['rita', 'Rita X', '84aadb575ed74e9aa44ba7ab8619d1a1'],
 ];
 const lookVoice = () => (LOOKS.find(([id]) => id === config.look) ?? LOOKS[0])[2];
-// The look's voice with Gemini and with VoiceStudio: the user's pick for it, else its own default.
+// The look's voice with Gemini and with the Mac voice: the user's pick for it, else its own default.
 const geminiVoice = () => config.geminiVoices?.[config.look] ?? GEMINI_LOOK_VOICES[config.look] ?? GEMINI_DEFAULT_VOICE;
 const studioVoice = () => config.studioVoices?.[config.look] ?? null;
 // Its name is its look's: JARVIS, GlayOS, Ultren, Sarah, Adrian or Rita X. Jarvis is the app.
@@ -202,6 +206,7 @@ const MODEL_DIR = modelDir();
 const voiceModel = { status: !NEEDS_MODEL || isReady(MODEL_DIR) ? 'ready' : 'missing', done: 0, total: totalBytes(), error: null };
 const voiceReady = () => voiceModel.status === 'ready';
 let config = { ...DEFAULTS };
+installLocalOnlyGuard(() => !!config.localOnly); // hardening: the backstop for local-only mode
 let brainMigrated = false; // the old second brain setting was changed to today's shape (saved once saveConfig is there)
 let diagnosing = false; // a diagnostics file is being made (diagnostics.mjs)
 let shellInfo = null; // resolves the shell's reply to it: screens, tray, panel, helpers, permissions, microphones
@@ -216,6 +221,8 @@ let shellInfo = null; // resolves the shell's reply to it: screens, tray, panel,
     if (config[one]) config[each] = { [config.look ?? DEFAULT_LOOK]: config[one], ...config[each] };
     delete config[one];
   }
+  // VoiceStudio was replaced by Mac voices: its saved voices (VoiceStudio profile ids) mean nothing to macOS.
+  if (config.tts === 'voicestudio') { config.tts = 'mac'; config.studioVoices = {}; config.studioSpeak = 'full'; }
   // Before the Second brain page: the setting was the root folder alone. Its locations are found in it, once.
   if (typeof config.secondBrain === 'string') { config.secondBrain = migrateBrain(config.secondBrain); brainMigrated = true; }
 }
@@ -234,17 +241,21 @@ let turnWords = ''; // what they said this turn, verbatim: attached to every han
 const saveConfig = () => writeJson(CONFIG_PATH, routed && defaultPick ? { ...config, provider: defaultPick.provider, model: defaultPick.model } : config, { backup: true });
 if (brainMigrated) saveConfig();
 
-// ---------- spoken replies (Fish Audio, Gemini or VoiceStudio) ----------
+// ---------- spoken replies (Fish Audio, Gemini or the Mac's own voices) ----------
 // The key is the user's own: in the Keychain (macOS), DPAPI-encrypted (Windows) or the desktop's keyring (Linux),
 // never in the config or logs.
 // Each service has its own: secret is its name in that store, site is where a key comes from.
+const MAC_TTS = { id: 'mac', name: 'Mac voices', local: true };
 const TTS = {
   fish: { id: 'fish', name: 'Fish Audio', secret: 'fish-audio', site: 'fish.audio' },
   gemini: { id: 'gemini', name: 'Gemini', secret: 'gemini-tts', site: 'aistudio.google.com' },
-  // On this computer: no key, never falls back to a paid service when it isn't running.
-  voicestudio: { id: 'voicestudio', name: 'VoiceStudio', local: true },
+  // On this Mac (macvoice.mjs, it replaced VoiceStudio): no key, nothing leaves the computer, never falls back to a
+  // paid service. macOS only.
+  ...(process.platform === 'darwin' ? { mac: MAC_TTS } : {}),
 };
-const tts = () => TTS[config.tts] ?? TTS.fish;
+// Hardening: in local-only mode only the voice that runs on this computer speaks. Off a Mac there is none: the Mac
+// voice then just says it can't speak there, and replies stay text (never a cloud voice).
+const tts = () => (config.localOnly ? MAC_TTS : TTS[config.tts] ?? TTS.fish);
 // Which have a key to speak with: 'own' (saved for the voice), 'shared' (Gemini only: the AI's Gemini key, from the
 // Model page, when no key was saved just for the voice) or false. For the one in use, speech.on says.
 const ttsKeys = { fish: false, gemini: false };
@@ -271,8 +282,8 @@ const speech = createSpeaker({
   log: (kind, data) => logLine(kind, data),
   // Once in a while, not on every reply: the text is there either way.
   onProblem: (what) => {
-    // VoiceStudio: said once a minute at most (it's local, so the reason is something they can fix now).
-    if (what?.provider === 'voicestudio') {
+    // Mac voices: said once a minute at most (it's local, so the reason is something they can fix now).
+    if (what?.provider === 'mac') {
       if (Date.now() - voiceProblemAt < 60_000) return;
       voiceProblemAt = Date.now();
       if (panelOpen) panel();
@@ -293,7 +304,7 @@ async function syncGeminiVoiceKey() {
 // Point the speaker at a service, with its voice and model. Its key is set after (a change of service clears it).
 function aimSpeaker(id) {
   speech.setProvider(id);
-  speech.setStudioSpeak?.(config.studioSpeak); // how much VoiceStudio says out loud
+  speech.setStudioSpeak?.(config.studioSpeak); // how much the Mac voice says out loud
   if (TTS[id]?.local) speech.setLocalVoice(studioVoice());
   else if (id === 'gemini') { speech.setVoice(geminiVoice()); speech.setModel(config.geminiModel); }
   else { speech.setVoice(lookVoice()); speech.setModel(config.fishModel); }
@@ -535,9 +546,17 @@ async function removeServer(id) {
   panelNote(`${s.label} is ${s.custom ? 'removed' : 'disconnected'}.`);
 }
 // Some models run on only one kind of key (Kimi K2.8 Preview on a Kimi Code plan key, MiMo UltraSpeed on API Credits).
-const canRun = (p, id) => !!signedIn.get(p) && seesImages(p, id) && getAuthStorageKeys(p, id).some((k) => k === p || storedKeys.has(k));
+const canRun = (p, id) => (!config.localOnly || p === 'local') && !!signedIn.get(p) && seesImages(p, id) && getAuthStorageKeys(p, id).some((k) => k === p || storedKeys.has(k));
 const runnable = (p) => getModelsForProvider(p).filter((m) => canRun(p, m.id));
 function ensureModel() {
+  // Hardening: in local-only mode only a local model is ever picked.
+  if (config.localOnly) {
+    if (config.provider === 'local' && parseLocalModelId(config.model ?? '') && signedIn.get('local')) return true;
+    const m = signedIn.get('local') ? getModelsForProvider('local').find((x) => seesImages('local', x.id)) : null;
+    if (!m) return false;
+    config.provider = 'local'; config.model = m.id; saveConfig();
+    return true;
+  }
   if (config.provider && getModel(config.model) && canRun(config.provider, config.model)) return true;
   // A local model stays picked while its server is closed; the request says to open it.
   if (config.provider === 'local' && parseLocalModelId(config.model ?? '') && signedIn.get('local')) return true;
@@ -681,6 +700,7 @@ const { tools, hands, whereNow, frontNow: frontData, frontBounds, ink, nextTurn 
   focus: HANDS_OK ? { start: (m, t) => startFocus(m, t), stop: () => stopFocus() } : null,
   firedReminders: () => firedReminders,
   allowActions: () => config.allowActions, skipAllow: () => !!config.allowActions && !!config.skipAllow, ask, openUrl, userName,
+  noCapture: () => noCaptureList(config.noCapture),
   ui: (m) => { if (!liveCall.holdDraw(m)) ui(m); },
   speak: (line) => { if (liveCall.open) return liveCall.say(); if (!turnVoice) return false; turnVoice.say(line); return true; },
   onHandoff: (task) => { activity.handoff(task); panel(); },
@@ -719,7 +739,7 @@ const agents = createAgents({
   fork, ui, root: agentsRoot(), userName, runner: fileURLToPath(new URL('./agentrun.mjs', import.meta.url)),
   safety: { checkRead, checkWrite: (p, h, o = {}) => checkWrite(p, h, { ...o, readOnly: rawDirs() }), checkOpen, checkLink }, log: (kind, data) => { logLine(kind, data); if (kind === 'agent_end') panel(); }, // a scheduled job's row shows how its run went
   config: {
-    model: agentModel, subagent: (name) => { const s = config.subagents ? findSubagent(name, crewNow()) : null; return s ? { id: s.id, label: s.label, type: s.type, role: s.role, spec: s.spec.spec, slot: s.slot } : null; }, userWords: () => turnWords, openUrl: (u) => openUrl(u), creds: (m) => credsFor(m.provider, m.model), allowActions: () => !!config.allowActions, skipAllow: () => !!config.allowActions && !!config.skipAllow, readOnly: rawDirs, image: () => turnImage,
+    model: agentModel, subagent: (name) => { const s = config.subagents ? findSubagent(name, crewNow()) : null; return s ? { id: s.id, label: s.label, type: s.type, role: s.role, spec: s.spec.spec, slot: s.slot } : null; }, userWords: () => turnWords, openUrl: (u) => openUrl(u), creds: (m) => credsFor(m.provider, m.model), localOnly: () => !!config.localOnly, noCapture: () => noCaptureList(config.noCapture), allowActions: () => !!config.allowActions, skipAllow: () => !!config.allowActions && !!config.skipAllow, readOnly: rawDirs, image: () => turnImage,
     open: (p) => (process.platform === 'win32' ? winOpen(p) : new Promise((r) => execFile(MAC ? 'open' : 'xdg-open', [p], () => r()))),
     reveal: async (p) => reveal(p),
   },
@@ -826,7 +846,7 @@ function anim(name, args = {}) {
 // is fresh. The live block is never saved.
 // How replies are written: for bubbles (text only), or for the ear (spoken with Fish Audio or Gemini, details on screen).
 const VOICE_ON = () => config.replies === 'voice' && speech.on;
-// VoiceStudio's engines would read voice cues out, so its prompt has no cue paragraph (and any cue left is removed).
+// Mac voices would read voice cues out, so its prompt has no cue paragraph (and any cue left is removed).
 const replyStyle = () => (!VOICE_ON() ? TEXT_STYLE : tts().local ? VOICE_STYLE.replace(/^Your voice carries feeling:.*\n/m, '') : VOICE_STYLE);
 const TEXT_STYLE = `You talk through small speech bubbles, so keep replies short: one to three sentences unless asked for detail. Light markdown shows properly (**bold** for the key word, \`code\` for commands and file names, [links](https://…)), but skip headings and tables in a bubble, and never narrate actions like *waves*. One exception: when the answer is genuinely a list, steps or a breakdown, it shows on a card beside you instead of a bubble. Then start with a one-sentence answer, follow with 3 to 6 short points as "- " lines (one fact each, under 20 words), and if you used the web this turn, end with a line "Sources: " and the site names as [name](url) links. A quick fact from the web (a score, a date, the weather, who someone is) stays a short bubble, with no points and no sources. Markdown renders on the card (bold, \`code\`, links, headings, tables, code blocks), so use what helps, but no preamble. Everything else stays a short bubble with no "- " lines. Amounts, a comparison, a place, dates, a process and maths are drawn, not listed: for those use draw (see "Show, don't just tell") and write no "- " lines; so are the steps of a how-to in an app on their screen (a walkthrough). An emoji now and then is fine; the bubbles show them. `;
 const VOICE_STYLE = `You talk out loud: what you write is spoken in your voice and shown in a small bubble, so write for the ear. Say one to three short sentences, the way you'd talk to a friend: plain words, contractions, about 6 to 20 words each. What you say has no markdown, emoji, links, file paths or code; name the site, file or app instead. Say numbers, times and money the way people say them. Anything to read rather than hear goes below what you say and is never read out: "- " lines for points, options or steps (3 to 6, one fact each, under 20 words), "> " lines for a draft they'll send or copy (an email, message or post), and a \`\`\` block for code. What they asked to hear (a story, a joke, advice) is spoken, not put on screen: say it, short (a story in 4 to 6 sentences). An explanation is spoken too, in a few sentences, with a drawing beside it when a picture carries it (see "Show, don't just tell"). An answer from the web is said like any other: a quick fact (a score, a date, the weather, who someone is) is just your sentences, no points and no sources. Only when the answer is genuinely a list, steps or a breakdown that's easier to read than hear, say it in one or two sentences, then the "- " points, then, if you used the web, a line "Sources: " with the site names as [name](url) links: those show on a card beside you and only your sentences are spoken. Amounts, a comparison, a place, dates, a process and maths are drawn, not listed: for those use draw (see "Show, don't just tell") and write no "- " lines; so are the steps of a how-to in an app on their screen (a walkthrough). Never say "here's a list" or read out what's on screen; a few words pointing to it are enough ("the steps are on screen").
@@ -961,7 +981,7 @@ const claudeCode = claudeCodeInstaller({
 });
 // The Claude Code process when Anthropic is signed in with Claude (else null: the API, with a key or another provider).
 async function claudeCodeRoute(provider = config.provider) {
-  if (provider !== 'anthropic' || !(await auth.hasClaudeCodeLogin().catch(() => false))) return null;
+  if (config.localOnly || provider !== 'anthropic' || !(await auth.hasClaudeCodeLogin().catch(() => false))) return null;
   return { executable: claudeCode.binary(), env: claudeCodeEnv() };
 }
 // What a new agent runs on: the provider, model and route picked right now, with the chat's thinking level.
@@ -980,6 +1000,7 @@ async function agentModel(override) {
   const want = named ? pickOf(named.provider, named.model, null) : turnNamed ?? (gp ? pickOf(gp.provider, gp.model, given.slot) : null) ?? (h ? pickOf(h.provider, h.model, 'agents') : null);
   // A subagent set to Codex runs on the Codex CLI with its own sign-in (codex.mjs): nothing to look up here, no backups.
   if (want?.provider === 'codex') {
+    if (config.localOnly) throw new Error(`${LOCAL_ONLY_REASON} Codex runs in the cloud, so this subagent can't start. (Settings → General → Local-only mode.)`);
     if (!codexState.ok) throw new Error(`${codexState.reason} (Codex is picked for this subagent on the Subagents page in ${PANEL}.)`);
     return { provider: 'codex', model: want.model, route: 'codex', codex: resolveCodex(), budget: 400_000 };
   }
@@ -1837,7 +1858,7 @@ async function setReplies(mode) {
   if (config.replies === mode) return;
   config.replies = mode; saveConfig();
   agentStale = true; // the spoken and written styles are different prompts
-  if (mode === 'text') { speech.stop(); speech.stopWarm?.(); } // no spoken replies: VoiceStudio isn't kept warm either
+  if (mode === 'text') { speech.stop(); speech.stopWarm?.(); } // no spoken replies
   menu(); if (onboarding) obState();
   if (mode === 'voice') speakLine('Voice is on. This is how I sound.');
   else say('Text only from now on.', 'happy');
@@ -1861,12 +1882,12 @@ async function setTts(id) {
   menu(); if (onboarding) obState();
   if (TTS[id].local) {
     if (!(await studioReady())) return;
-    if (!VOICE_ON()) return say('VoiceStudio is ready. Turn on Voice and text to hear it.', 'happy');
+    if (!VOICE_ON()) return say('Mac voices are ready. Turn on Voice and text to hear one.', 'happy');
   }
   if (VOICE_ON()) speakLine('This is how I sound.');
 }
 
-// VoiceStudio checked now; when it isn't ready, the reason is said (and shown where it was asked from).
+// The Mac voice checked now; when it can't speak, the reason is said (and shown where it was asked from).
 async function studioReady() {
   const s = await speech.checkLocal();
   menu(); if (onboarding) obState();
@@ -1874,22 +1895,22 @@ async function studioReady() {
   say(s.message, 'concerned'); panelNote(s.message, true);
   return false;
 }
-// 'default': the engine's own voice. Otherwise a saved VoiceStudio voice id; once the list is known, only those.
+// 'default': the system voice. Otherwise a Mac voice's name from `say -v ?`; once the list is known, only those.
 function setStudioVoice(id) {
   const known = speech.local?.voices;
   if (id === 'default') id = null;
-  else if (typeof id !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9_.-]{0,99}$/.test(id) || id.includes('..') || (known?.length && !known.some((v) => v.id === id))) return;
+  else if (typeof id !== 'string' || !/^[\p{L}\p{N}][\p{L}\p{N} _.()'-]{0,99}$/u.test(id) || (known?.length && !known.some((v) => v.id === id))) return;
   if (id === studioVoice()) return;
   config.studioVoices = { ...config.studioVoices, [config.look]: id }; saveConfig(); // this look's
   speech.setLocalVoice(id);
   menu(); if (onboarding) obState();
   if (tts().local && VOICE_ON()) speakLine('This is my new voice.');
 }
-// VoiceStudio for the Voice page and the guide: checked yet, ready or why not, its engine, and the voices saved there.
+// The Mac voice for the Voice page and the guide: checked yet, ready or why not, and the voices installed.
 const studioState = () => {
   const l = speech.local;
   if (!l) return { checking: true, voice: speech.localVoice };
-  return { ok: !!l.ok, reason: l.reason ?? null, message: l.message ?? null, engine: l.engineName ?? l.engine ?? null, voices: (l.voices ?? []).slice(0, 200).map((v) => ({ id: v.id, name: v.name })), voice: speech.localVoice };
+  return { ok: !!l.ok, reason: l.reason ?? null, message: l.message ?? null, engine: l.engineName ?? l.engine ?? null, voices: (l.voices ?? []).slice(0, 300).map((v) => ({ id: v.id, name: v.name, quality: v.quality ?? null })), voice: speech.localVoice };
 };
 
 function setGeminiVoice(v) {
@@ -2190,7 +2211,7 @@ async function saveDiagnostics() {
       version: VERSION, provider: config.provider, model: config.model, signedIn: [...signedIn].filter(([, on]) => on).map(([p]) => p),
       busy, sidecarUpMinutes: Math.round(process.uptime() / 6) / 10,
       voice: { on: VOICE_OK && config.voice !== false, needsModel: NEEDS_MODEL, model: { status: voiceModel.status, error: voiceModel.error ?? undefined }, hotkeys: HOTKEYS_OK, keys: keys() },
-      replies: config.replies, tts: tts().id, voiceOn: speech.on, ...(tts().local ? { voicestudio: { ok: speech.local?.ok ?? null, reason: speech.local?.reason ?? null, engine: speech.local?.engine ?? null } } : {}), hands: hasHands(process.platform, process.env.JARVIS_HANDS), handsPath: process.env.JARVIS_HANDS ? 'set' : 'none',
+      replies: config.replies, tts: tts().id, voiceOn: speech.on, ...(tts().local ? { macVoice: { ok: speech.local?.ok ?? null, reason: speech.local?.reason ?? null, engine: speech.local?.engine ?? null } } : {}), hands: hasHands(process.platform, process.env.JARVIS_HANDS), handsPath: process.env.JARVIS_HANDS ? 'set' : 'none',
       update: { available: update.available, result: update.result }, onboarded: config.onboarded, look: config.look, size: config.size,
     };
     const sections = [
@@ -2346,7 +2367,7 @@ function panelState() {
       mics: mics.list, mic: config.mic ?? '', micAuto: mics.list.find((x) => x.id === mics.auto)?.name ?? '',
       download: NEEDS_MODEL && config.voice && !voiceReady() ? { status: voiceModel.status, pct: voiceModel.total ? Math.floor((voiceModel.done / voiceModel.total) * 100) : 0, size: sizeLabel() } : null,
     } : null,
-    sound: !!config.sound, actions: !!config.allowActions, skipAllow: !!config.skipAllow, lite: !!config.lite, hybrid: { on: !!config.hybrid, jobs: JOB_KINDS.map((j) => ({ ...j, value: parseSpec(config.heavy?.[j.kind])?.spec ?? '' })), active: routed?.spec ?? '' }, subagents: { on: !!config.subagents, delegate: DELEGATE_MODES.includes(config.delegate) ? config.delegate : 'ask', codex: { ...codexState, models: codexModels(codexState) }, crew: SUBAGENTS.map((s) => { const c = activeCrew(config.crew, crewRunnable, hybridActive() ? config.heavy : null).find((x) => x.id === s.id); return { id: s.id, label: s.label, hint: s.hint, value: parseSpec(config.crew?.[s.id])?.spec ?? '', via: c?.via ?? '', uses: c?.spec.spec ?? '' }; }) }, efforts: Object.fromEntries(SLOTS.map((k) => [k, config.efforts?.[k] ?? ''])), fallbacks: { on: !!config.backups, slots: [0, 1].map((i) => parseSpec(config.fallbacks?.[i])?.spec ?? ''), limited: limits.list().filter((l) => !l.key.includes(':') && (isQuota(l.kind) || l.kind === 'busy')).map((l) => ({ label: PROVIDER_LABELS[l.key] ?? l.key, until: l.until })), unavailable: limits.list().filter((l) => !(isQuota(l.kind) || l.kind === 'busy')).map((l) => ({ label: PROVIDER_LABELS[l.key] ?? modelName(l.key.split(':').slice(1).join(':')) ?? l.key, why: becauseOf(l.kind), until: l.until })), using: routed && /^backup/.test(routed.slot ?? '') ? routed.spec : '' }, notch: notchMode(), notchReal: notchScreen, brief: { on: !!config.morningBrief, todoist: !!config.briefTodoist, canTodoist: HANDS_OK }, focus: HANDS_OK ? { until: focusBlock?.until ?? null, task: focusBlock?.task ?? '', list: distractionList(), custom: !!config.distractions } : null, sync: { dir: config.syncDir || '', at: syncInfo.at, error: syncInfo.error, paused: !!syncInfo.paused }, secondBrain: brainState(), gameMode: HANDS_OK ? config.gameSidebar !== false : null,
+    sound: !!config.sound, actions: !!config.allowActions, skipAllow: !!config.skipAllow, localOnly: !!config.localOnly, noCapture: noCaptureList(config.noCapture), noCaptureAreas: !!config.noCaptureAreas, lite: !!config.lite, hybrid: { on: !!config.hybrid, jobs: JOB_KINDS.map((j) => ({ ...j, value: parseSpec(config.heavy?.[j.kind])?.spec ?? '' })), active: routed?.spec ?? '' }, subagents: { on: !!config.subagents, delegate: DELEGATE_MODES.includes(config.delegate) ? config.delegate : 'ask', codex: { ...codexState, models: codexModels(codexState) }, crew: SUBAGENTS.map((s) => { const c = activeCrew(config.crew, crewRunnable, hybridActive() ? config.heavy : null).find((x) => x.id === s.id); return { id: s.id, label: s.label, hint: s.hint, value: parseSpec(config.crew?.[s.id])?.spec ?? '', via: c?.via ?? '', uses: c?.spec.spec ?? '' }; }) }, efforts: Object.fromEntries(SLOTS.map((k) => [k, config.efforts?.[k] ?? ''])), fallbacks: { on: !!config.backups, slots: [0, 1].map((i) => parseSpec(config.fallbacks?.[i])?.spec ?? ''), limited: limits.list().filter((l) => !l.key.includes(':') && (isQuota(l.kind) || l.kind === 'busy')).map((l) => ({ label: PROVIDER_LABELS[l.key] ?? l.key, until: l.until })), unavailable: limits.list().filter((l) => !(isQuota(l.kind) || l.kind === 'busy')).map((l) => ({ label: PROVIDER_LABELS[l.key] ?? modelName(l.key.split(':').slice(1).join(':')) ?? l.key, why: becauseOf(l.kind), until: l.until })), using: routed && /^backup/.test(routed.slot ?? '') ? routed.spec : '' }, notch: notchMode(), notchReal: notchScreen, brief: { on: !!config.morningBrief, todoist: !!config.briefTodoist, canTodoist: HANDS_OK }, focus: HANDS_OK ? { until: focusBlock?.until ?? null, task: focusBlock?.task ?? '', list: distractionList(), custom: !!config.distractions } : null, sync: { dir: config.syncDir || '', at: syncInfo.at, error: syncInfo.error, paused: !!syncInfo.paused }, secondBrain: brainState(), gameMode: HANDS_OK ? config.gameSidebar !== false : null,
     login: login.supported ? { on: login.on } : null,
     update: { available: update.available, installing: update.installing, checking: update.checking, result: update.result, page: update.page, done: update.done },
     intro: !!intro,
@@ -2608,7 +2629,7 @@ async function onMenu(id, via) {
   else if (id.startsWith('tts:')) setTts(id.slice(4));
   else if (id.startsWith('geminivoice:')) setGeminiVoice(id.slice(12));
   else if (id.startsWith('studiovoice:')) setStudioVoice(id.slice(12));
-  else if (id === 'voicestudio_check') { await speech.checkLocal(); menu(); if (onboarding) obState(); }
+  else if (id === 'macvoice_check') { await speech.checkLocal(); menu(); if (onboarding) obState(); }
   else if (id.startsWith('geminimodel:') && GEMINI_CHOICES.some((c) => c.id === id.slice(12))) {
     config.geminiModel = id.slice(12); saveConfig(); if (tts().id === 'gemini') speech.setModel(config.geminiModel); menu();
   }
@@ -2688,6 +2709,15 @@ async function onMenu(id, via) {
   else if (id === 'actions') {
     config.allowActions = !config.allowActions; agents.setAllow(config.allowActions); saveConfig(); menu(); // live section picks this up
     say(config.allowActions ? 'File edits and commands are on. I promise to be careful.' : 'File edits and commands are off. Hands to myself!', config.allowActions ? 'determined' : 'happy');
+  } else if (id === 'nocaptureareas') {
+    config.noCaptureAreas = !config.noCaptureAreas; saveConfig(); menu();
+    say(config.noCaptureAreas ? "Got it. Areas you capture yourself won't include never-capture apps either." : 'Areas you capture yourself are up to you again.', 'happy');
+  } else if (id === 'localonly') {
+    // Hardening: local-only mode. Turning it on drops a cloud model and Live voice right away.
+    config.localOnly = !config.localOnly;
+    if (config.localOnly && config.provider !== 'local') { config.provider = null; config.model = null; agent = null; ensureModel(); }
+    useTts(tts().id).catch(() => {}); saveConfig(); voiceConfig(); menu();
+    say(config.localOnly ? (config.provider === 'local' ? "Local-only mode is on. Nothing goes to cloud AI services now." : "Local-only mode is on. Connect Ollama or LM Studio on the Model page so I have a model to think with.") : 'Local-only mode is off. Cloud models are available again.', 'happy');
   } else if (id === 'skipallow') {
     config.skipAllow = !config.skipAllow; saveConfig(); menu();
     say(config.skipAllow ? "I'll go ahead without asking Allow first. Turn it off any time on the General page." : "I'll ask before risky steps again.", config.skipAllow ? 'determined' : 'happy');
@@ -2726,11 +2756,24 @@ async function onMenu(id, via) {
 // ---------- area snap (⌃⌥A) ----------
 // The next question (typed in the bubble, or spoken with the talk keys) is sent with the picture.
 let snap = null;
+// Hardening: with "Also block my own captures" on, an area that shows a never-capture app is dropped before anything
+// reads it (privacy.mjs). rect: the area in screen points, or null when it isn't known (⌃⌥A).
+async function areaOk(rect) {
+  if (!config.noCaptureAreas || !noCaptureList(config.noCapture).length) return true;
+  const windows = await hands('windows').then((r) => (r?.windows ?? []).map((w) => ({ app: w.app, bounds: w.bounds })), () => null);
+  const why = areaRefusal(rect, config.noCapture, windows);
+  if (!why) return true;
+  logLine('capture_refused', { why: 'never-capture', area: !!rect });
+  say(why, 'concerned');
+  return false;
+}
 async function areaSnap() {
   if (!SNAP_OK || snapping) return;
   snapping = true;
   const file = path.join(os.tmpdir(), `sidekick-area-${Date.now()}.png`);
   try {
+    // ⌃⌥A's crosshair doesn't say where the area was, so with the option on it's checked before it opens.
+    if (!(await areaOk(null))) return;
     const res = await hands('select', file);
     if (res.cancelled) return;
     await fitImage(file);
@@ -2758,6 +2801,7 @@ async function onHighlight(area) {
   const file = area?.file;
   if (typeof file !== 'string' || !file) return;
   if (snapping) { fs.unlink(file).catch(() => {}); return; }
+  if (!(await areaOk(area.rect))) { fs.unlink(file).catch(() => {}); return; }
   snapping = true;
   try {
     await fitImage(file);
@@ -2770,6 +2814,8 @@ async function onHighlight(area) {
 // Words said while the talk or highlight keys were held, maybe with an area circled with the highlight keys.
 async function onSpoken(text, area) {
   if (!area?.file) return enqueue(text, { interrupt: true, image: takeSnap(), byVoice: true });
+  // Hardening: a circled area that shows a never-capture app goes without the picture (the words still go).
+  if (!(await areaOk(area.rect))) { fs.unlink(area.file).catch(() => {}); return enqueue(text, { interrupt: true, byVoice: true }); }
   try {
     await fitImage(area.file);
     const image = await imageBlock(area.file, 'image/png');
@@ -3010,7 +3056,12 @@ createInterface({ input: process.stdin }).on('line', (line) => {
   // That hold was a shortcut after all (⌃⌘Q, a ⌃⌘-click): the call it opened is hung up.
   else if (m.type === 'live_cancel') cancelHighlightOpen(liveCall);
   // A circle drawn with the highlight keys in a call: the circled area goes in as a look (the call stays as it is, or opens).
-  else if (m.type === 'live_look') { if (voiceModeOf(config) === 'live') lookAtArea(liveCall, m.area, { prepare: fitImage, read: (f) => fs.readFile(f), remove: (f) => { fs.unlink(f).catch(() => {}); }, quiet: () => { interruptQuietly('live'); speech.stop(); } }).catch((e) => say(problem('screen', e).text, 'concerned')); else if (typeof m.area?.file === 'string') fs.unlink(m.area.file).catch(() => {}); }
+  else if (m.type === 'live_look') {
+    const drop = () => { if (typeof m.area?.file === 'string') fs.unlink(m.area.file).catch(() => {}); };
+    // Hardening: checked against the never-capture list first when "Also block my own captures" is on.
+    if (voiceModeOf(config) !== 'live') drop();
+    else areaOk(m.area?.rect).then((ok) => (ok ? lookAtArea(liveCall, m.area, { prepare: fitImage, read: (f) => fs.readFile(f), remove: (f) => { fs.unlink(f).catch(() => {}); }, quiet: () => { interruptQuietly('live'); speech.stop(); } }) : drop())).catch((e) => say(problem('screen', e).text, 'concerned'));
+  }
   else if (m.type === 'live_hangup') { if (!liveCall.hangUp(m.via === 'esc' ? 'esc' : 'tap')) ui({ kind: 'live', state: 'closed' }); }
   else if (m.type === 'live_pcm' && typeof m.data === 'string') liveCall.pcm(m.data);
   else if (m.type === 'system_sleep') liveCall.hangUp('sleep');

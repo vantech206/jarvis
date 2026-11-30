@@ -460,6 +460,21 @@ export function alwaysAsks(cmd) {
   return null;
 }
 
+/** Hardening (round 2): whether a command plainly needs the network: downloads, git with a remote, package installs,
+ *  ssh and the like. Sandboxed commands get no network unless this says so (and then the user is asked). */
+export function needsNetwork(cmd) {
+  const s = String(cmd ?? '');
+  for (const part of splitCommand(s) ?? [{ text: s }]) {
+    const prog = program(words(part.text)), name = prog.name.toLowerCase(), joined = prog.args.join(' ');
+    if (['curl', 'wget', 'ssh', 'scp', 'sftp', 'ftp', 'nc', 'ncat', 'netcat', 'telnet', 'ping', 'dig', 'nslookup', 'host', 'whois', 'traceroute', 'gh', 'npx', 'uvx', 'bunx', 'pnpx', 'mail', 'mailx', 'sendmail', 'mutt', 'msmtp'].includes(name)) return true;
+    if (name === 'rsync' && /\S+:/.test(joined)) return true;
+    if (name === 'git' && /^(-C\s+\S+\s+)?(clone|pull|fetch|push|ls-remote|submodule|remote\s+update|send-email)\b/.test(joined)) return true;
+    if (['npm', 'pnpm', 'yarn', 'bun'].includes(name) && /^(i|install|ci|add|update|upgrade|up|outdated|view|info|search|publish|audit|dlx|create|exec|x)\b/.test(joined)) return true;
+    if (['pip', 'pip3', 'uv', 'pipx', 'poetry', 'gem', 'cargo', 'go', 'brew', 'composer', 'docker', 'podman', 'softwareupdate', 'mas'].includes(name) && /\b(install|add|update|upgrade|download|fetch|get|pull|push|search|sync|lock|publish|tap|outdated)\b/.test(joined)) return true;
+  }
+  return false;
+}
+
 /** `cwd`: the folder the command starts in (default home); `own`: the runner's own folder (see checkWrite). */
 export function classifyCommand(cmd, home, { exists, cwd: start = null, own = null, readOnly = [], roots = null } = {}) {
   home = slash(home);

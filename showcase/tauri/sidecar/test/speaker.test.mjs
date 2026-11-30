@@ -311,20 +311,20 @@ console.log('speaker beat variety: passed');
 }
 console.log('bundled beats: passed');
 
-{ // VoiceStudio (local) as the provider: no Fish key needed, its PCM goes out at its own rate, cues aren't counted.
+{ // The on-device voice (Mac voices) as the provider: no Fish key needed, its PCM goes out at its own rate, cues aren't counted.
   made.length = 0;
   const local = [], out = [], problems = [];
   class FakeLocal { constructor(o) { Object.assign(this, o); this.said = []; this.ended = false; this.aborted = false; local.push(this); } open() { this.opened = true; return this; } say(s) { this.said.push(s); } end() { this.ended = true; } abort() { this.aborted = true; } }
   const sp = createSpeaker({ emit: (m) => out.push(m), onProblem: (p) => problems.push(p), FishVoiceImpl: FakeVoice, account: async () => ({ ok: true, credit: 5 }), beatPhrases: [], bundled: () => null,
     LocalVoiceImpl: FakeLocal, localStatus: async () => ({ ok: true, engine: 'omnivoice', voices: [{ id: 'en-Alice_woman', name: 'Alice' }] }) });
   assert.equal(sp.provider, 'fish'); assert.equal(sp.on, false, 'Fish without a key is off');
-  sp.setProvider('voicestudio'); await tick();
-  assert.equal(sp.provider, 'voicestudio'); assert.equal(sp.on, true, 'VoiceStudio needs no key');
+  sp.setProvider('mac'); await tick();
+  assert.equal(sp.provider, 'mac'); assert.equal(sp.on, true, 'Mac voices need no key');
   assert.equal(sp.local.ok, true);
   sp.setLocalVoice('en-Alice_woman');
   const r = sp.start();
   assert.equal(local.at(-1).voice, 'en-Alice_woman'); assert.ok(local.at(-1).opened, 'its socket opens as the reply starts');
-  assert.equal(r.beat(), false, 'no beats made in VoiceStudio');
+  assert.equal(r.beat(), false, 'no beats made in the Mac voice');
   r.say('[warm] Hello there.'); r.end();
   assert.deepEqual(local.at(-1).said, ['[warm] Hello there.']); assert.ok(local.at(-1).ended);
   local.at(-1).onAudio(new Uint8Array([4, 0]), 24000);
@@ -334,13 +334,13 @@ console.log('bundled beats: passed');
   assert.equal(made.length, 0, 'Fish was never used');
 
   // Unavailable before any audio: reported with its reason and message, the reply ends as text, and Fish is NOT tried,
-  // even when a Fish key is handed over meanwhile (it's ignored while VoiceStudio is the pick).
+  // even when a Fish key is handed over meanwhile (it's ignored while the Mac voice is the pick).
   sp.setKey('fish-key'); await tick();
-  assert.equal(sp.provider, 'voicestudio');
+  assert.equal(sp.provider, 'mac');
   const n = made.length;
   const r2 = sp.start(); r2.say('Hi.'); r2.end();
-  local.at(-1).onError(Object.assign(new Error("Run VoiceStudio first."), { reason: 'offline', heard: false }));
-  assert.deepEqual(problems, [{ provider: 'voicestudio', reason: 'offline', message: "Run VoiceStudio first." }]);
+  local.at(-1).onError(Object.assign(new Error("The Mac voice ran into a problem."), { reason: 'offline', heard: false }));
+  assert.deepEqual(problems, [{ provider: 'mac', reason: 'offline', message: "The Mac voice ran into a problem." }]);
   assert.deepEqual(out.at(-1), { kind: 'speech', id: r2.id, end: true });
   assert.equal(made.length, n, 'no Fish socket opened as a fallback');
   assert.equal(sp.local.reason, 'offline', 'the panel shows the latest reason');
@@ -420,7 +420,7 @@ console.log('bundled beats: passed');
   console.log('speaker prewarm tests: passed');
 }
 
-{ // VoiceStudio keep-warm and prewarm, on a fake clock: no timer before the first real reply; a throwaway word every 4
+{ // Keep-warm and prewarm for an on-device voice that needs it (a fake one; Mac voices don't), on a fake clock: no timer before the first real reply; a throwaway word every 4
   // minutes after one (audio dropped, nothing emitted); none while a reply runs; ends 30 minutes after the last reply;
   // and a provider change ends it. Prewarm pings when the last request is over a minute old, never during a reply.
   const M = 60_000;
@@ -451,7 +451,7 @@ console.log('bundled beats: passed');
   }
   const sp = createSpeaker({ emit: (m) => out.push(m), log: (k) => logs.push(k), FishVoiceImpl: FakeVoice, account: async () => ({ ok: true, credit: 5 }), beatPhrases: [], bundled: () => null,
     LocalVoiceImpl: FakeLocal, localStatus: async () => ({ ok: true, engine: 'omnivoice', voices: [] }), keepWarmMs: 4 * M, keepWarmIdleMs: 30 * M, studioQuietMs: M, now: () => clock.t, setTimer, clearTimer });
-  sp.setProvider('voicestudio'); await tick();
+  sp.setProvider('mac'); await tick();
   const live = () => clock.timers.filter((h) => h.live).length;
   // Phase 1: nothing before the first real reply.
   advance(60 * M);
@@ -487,7 +487,7 @@ console.log('bundled beats: passed');
   advance(30 * M);
   assert.equal(pingAt.length, 7);
   // Errors in a throwaway are quiet: no log, and the next one can go.
-  sp.setProvider('voicestudio'); await tick();
+  sp.setProvider('mac'); await tick();
   const n = logs.length;
   failNext = true; sp.prewarm(); // the last request was long ago: a throwaway, which fails
   assert.equal(logs.length, n, 'a failed throwaway logs nothing');
@@ -511,23 +511,24 @@ console.log('bundled beats: passed');
   const made = [], logged = [];
   const sp = createSpeaker({ emit: () => {}, log: (k) => logged.push(k), FishVoiceImpl: FakeVoice, account: async () => ({ ok: true }), beatPhrases: [], bundled: () => null,
     LocalVoiceImpl: class { constructor() { made.push(this); } open() { return this; } say() {} end() {} abort() {} }, localStatus: async () => ({ ok: true, voices: [] }) });
-  sp.setProvider('voicestudio'); await tick();
-  sp.prewarm(); assert.equal(made.length, 1, 'the first talk or typing wakes VoiceStudio');
+  sp.setProvider('mac'); await tick();
+  sp.prewarm(); assert.equal(made.length, 1, 'the first talk or typing wakes a voice that needs it');
   sp.prewarm(); assert.equal(made.length, 1, 'not again within a minute');
   const bad = createSpeaker({ emit: () => {}, log: (k) => logged.push(k), FishVoiceImpl: FakeVoice, account: async () => ({ ok: true }), beatPhrases: [], bundled: () => null,
     LocalVoiceImpl: class { constructor() { throw new Error('boom'); } }, localStatus: async () => ({ ok: true, voices: [] }) });
-  bad.setProvider('voicestudio'); await tick();
+  bad.setProvider('mac'); await tick();
   assert.doesNotThrow(() => bad.prewarm());
-  assert.deepEqual([...new Set(logged)], ['voicestudio_status'], 'a failed throwaway is never logged');
+  assert.deepEqual([...new Set(logged)], ['localvoice_status'], 'a failed throwaway is never logged');
   console.log('speaker keep-warm tests: passed');
 }
-{ // What SpeechText is given: VoiceStudio's early first chunk and its spoken cap (short by default); the rest as before.
+{ // What SpeechText is given: the Mac voice's early first chunk and its spoken cap (the whole reply by default); the rest as before.
   const sp = createSpeaker({ emit: () => {}, FishVoiceImpl: FakeVoice, account: async () => ({ ok: true, credit: 1 }), beatPhrases: [], bundled: () => null,
     LocalVoiceImpl: class { open() { return this; } say() {} end() {} abort() {} }, localStatus: async () => ({ ok: true, voices: [] }) });
   assert.deepEqual(sp.localOpts(), { early: false, cap: 0 }, 'Fish, no key: as before');
-  sp.setProvider('voicestudio'); await tick();
-  assert.equal(sp.studioSpeak, 'short');
-  assert.deepEqual(sp.localOpts(), { early: true, cap: 160 }, 'short by default');
+  sp.setProvider('mac'); await tick();
+  assert.equal(sp.studioSpeak, 'full');
+  assert.deepEqual(sp.localOpts(), { early: true, cap: 0 }, 'the whole reply by default (Mac voices are quick)');
+  sp.setStudioSpeak('short'); assert.deepEqual(sp.localOpts(), { early: true, cap: 160 });
   sp.setStudioSpeak('medium'); assert.deepEqual(sp.localOpts(), { early: true, cap: 320 });
   sp.setStudioSpeak('full'); assert.deepEqual(sp.localOpts(), { early: true, cap: 0 });
   sp.setStudioSpeak('huge'); assert.equal(sp.studioSpeak, 'full', 'unknown modes are ignored');

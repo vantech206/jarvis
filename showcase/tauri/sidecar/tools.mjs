@@ -8,7 +8,9 @@ import path from 'node:path';
 import { createWebFetchTool, createWebSearchTool, runSideWebSearch, runSideWebSearchViaClaudeCode } from '@kenkaiiii/ggcoder/web';
 import { z } from 'zod';
 import { parseSipsSize, readProblem, rematch, sameBounds, shotFits, shotMap, shotProblem, shotUnits, snapRect, toScreen } from './pointing.mjs';
-import { ASK, BLOCK, alwaysAsks, checkDrawAction, checkFetch, checkOpen, checkRead, checkWrite, classifyCommand, isRiskyClick, isYes, riskyKind } from './safety.mjs';
+import { sandboxAvailable, sandboxBroken, sandboxProfile, sandboxed } from './sandbox.mjs';
+import { captureRefusal, noCaptureList } from './privacy.mjs';
+import { ASK, BLOCK, alwaysAsks, needsNetwork, checkDrawAction, checkFetch, checkOpen, checkRead, checkWrite, classifyCommand, isRiskyClick, isYes, riskyKind } from './safety.mjs';
 import { CARDS, DrawArgs, LIMITS, checkDraw, createLists, createParts, createPhotos, describeParts, faviconFor, pickTextMatch, quizNote, resolveTargets, wholeLines } from './draw.mjs';
 import { plain } from './intro.mjs';
 import { linuxSession, seesPointer } from './platform.mjs';
@@ -259,7 +261,7 @@ export function oneYesNoAtATime(ask) {
   };
 }
 
-export function createTools({ allowActions, ui, ask, openUrl, onCommitments, focus = null, firedReminders = () => [], showList, fmtWhen, commitmentsText, userName, onPlan = () => {}, speak = () => false, onHandoff = () => {}, watchClicks = () => {}, onInkGone = () => {}, askShell = async () => ({ ok: false, error: 'Jarvis isn\'t running.' }), workdir = HOME, fileDir = () => '', readOnly = () => [], own = null, sideSearch = async () => null, pointScale = () => 'pixels', skipAllow = () => false, rememberAllow = true, jobs = null, skills = null }) {
+export function createTools({ allowActions, ui, ask, openUrl, onCommitments, focus = null, firedReminders = () => [], showList, fmtWhen, commitmentsText, userName, onPlan = () => {}, speak = () => false, onHandoff = () => {}, watchClicks = () => {}, onInkGone = () => {}, askShell = async () => ({ ok: false, error: 'Jarvis isn\'t running.' }), workdir = HOME, fileDir = () => '', readOnly = () => [], own = null, sideSearch = async () => null, pointScale = () => 'pixels', skipAllow = () => false, rememberAllow = true, jobs = null, skills = null, sandbox = () => sandboxAvailable(), noCapture = () => [] }) {
   // Relative paths (and run_command) start in workdir: ~/Jarvis for the chat, its own folder for an agent.
   // fileDir: where the file tools' relative paths and run_command start instead, when set (the chat's second brain,
   // secondbrain.mjs), so `grep x _context/…` finds the same notes read_file does. Its read-only folders still hold.
@@ -329,8 +331,18 @@ export function createTools({ allowActions, ui, ask, openUrl, onCommitments, foc
     }
     return res;
   }
+  // Hardening (round 2): apps on the never-capture list are never screenshotted or read (privacy.mjs).
+  async function captureOk(target) {
+    const list = noCaptureList(noCapture());
+    if (!list.length) return;
+    const t = String(target || 'screen').trim();
+    const windows = /^(screen|front|browser|window:.+)$/i.test(t) ? await hands('windows').then((r) => r?.windows ?? null, () => null) : [];
+    const why = captureRefusal(t, list, windows);
+    if (why) throw new Error(`Blocked for privacy: ${why}`);
+  }
   async function readWindow(target = 'front') {
     const t = String(target || 'front');
+    await captureOk(t);
     const read = () => Promise.all([hands('ui', t === 'front' ? 'front' : `app:${t}`), hands('windows').catch(() => null)]);
     const [res, all] = await read().catch(async (err) => {
       if (t === 'front' || !/No matching window/.test(String(err?.message ?? err)) || !(await launchApp(t, hands))) throw err;
@@ -403,6 +415,7 @@ export function createTools({ allowActions, ui, ask, openUrl, onCommitments, foc
   // target: "screen", "front" (the window you're working in), an app name ("browser", "Safari", "Figma"),
   // or "window:<id>" from list_windows. Apps that are open but hidden or minimised are brought forward.
   async function screenshot({ target = 'screen' } = {}, ctx) {
+    await captureOk(target);
     const file = path.join(os.tmpdir(), `sidekick-${Date.now()}.jpg`);
     // Windows without the helper (or when it fails on the whole screen): PowerShell's screenshot below.
     const viaHands = process.platform === 'darwin' || (process.platform === 'win32' && HANDS);
@@ -889,6 +902,7 @@ export function createTools({ allowActions, ui, ask, openUrl, onCommitments, foc
         }),
         executionMode: 'sequential',
         execute: async ({ target = 'front', steps: given }, ctx) => {
+          await captureOk(target);
           const asked = String(target || 'front');
           const steps = given.filter((s) => !['read_window', 'take_screenshot', 'screenshot'].includes(s.do));
           // Only reading steps (models sometimes send read_window here): read the window instead of failing the call.
@@ -1052,12 +1066,19 @@ A drawing stays until the user clears it or the window changes; your next drawin
         if (v.level === BLOCK) throw new Error(`Blocked for safety: ${v.reason} Don't try to get around this; tell ${userName} what you wanted to do instead.`);
         // Hardening: deleting, sending or uploading asks even with "Skip Allow prompts" on.
         const always = alwaysAsks(command);
-        if ((v.level === ASK || always) && !(await confirm(`Run \`${command.length > 70 ? command.slice(0, 67) + '…' : command}\`?${v.reason || always ? ' ' + (v.reason || always) : ''}`, ctx, { always: !!always }))) {
+        // Hardening (round 2): in the sandbox a command gets the network only when it plainly needs it, and only after
+        // a yes that says so. What ran without a yes gets the tight policy (no network, writes in the allowed folders).
+        const boxed = sandbox(), net = boxed && needsNetwork(command);
+        const asks = v.level === ASK || !!always || net;
+        const why = [v.reason || always, net ? 'It gets network access.' : ''].filter(Boolean).join(' ');
+        if (asks && !(await confirm(`Run \`${command.length > 70 ? command.slice(0, 67) + '…' : command}\`?${why ? ' ' + why : ''}`, ctx, { always: !!always }))) {
           throw new Error(`${userName} said no, so the command didn't run.`);
         }
-        const [sh, shArgs, shOpts] = shellFor(command);
+        let [sh, shArgs, shOpts] = shellFor(command);
+        if (boxed) [sh, shArgs] = sandboxed(sh, shArgs, sandboxProfile({ policy: asks ? 'approved' : 'auto', home: HOME, roots: readRoots(), readOnly: readOnly(), network: net }));
         markLocalRead(); // Hardening: a command can read any file, so later fetches in this request ask.
         const r = await run(sh, shArgs, { ...shOpts, cwd, env: { ...scrubEnv(process.env), ...GIT_SAFE } });
+        if (boxed && sandboxBroken(r)) throw new Error(`The command sandbox couldn't start, so nothing ran: ${r.stderr.trim().slice(0, 300)} Tell ${userName}.`);
         const out = clip((r.stdout + (r.stderr ? `\n[stderr]\n${r.stderr}` : '')).trim() || '(no output)', 12_000);
         if (r.err && r.err.code !== 0) throw new Error(`Exit ${r.err.code ?? r.err.signal}\n${out}`);
         return out;

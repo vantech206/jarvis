@@ -5,7 +5,8 @@ export const DEFAULT_VOICE_MODE = 'classic';
 export const DEFAULT_LIVE_MODEL = 'gemini-3.8-live';
 
 // The active mode: anything but 'live' (a missing field, a hand-edit gone wrong) is Classic.
-export const voiceModeOf = (config) => (config?.voiceMode === 'live' ? 'live' : DEFAULT_VOICE_MODE);
+// Hardening: Live is a cloud (Gemini) call, so local-only mode is always Classic.
+export const voiceModeOf = (config) => (config?.voiceMode === 'live' && !config?.localOnly ? 'live' : DEFAULT_VOICE_MODE);
 
 // Sets the mode; false (nothing changed) for a value that is not a mode.
 export function setVoiceMode(config, mode) {

@@ -38,7 +38,7 @@ jobs:
 
       - name: Install sidecar dependencies
         working-directory: showcase/tauri/sidecar
-        run: npm ci
+        run: npm ci --ignore-scripts # hardening: no install scripts from dependencies
 
       - name: Test sidecar
         working-directory: showcase/tauri/sidecar
