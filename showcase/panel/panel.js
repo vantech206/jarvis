@@ -777,6 +777,22 @@
       ) : null,
     ];
   }
+  // Hardening: the never-capture list, edited here: each app with Remove, then Add (an open app, or any name typed).
+  function noCaptureRows() {
+    const list = state.noCapture ?? [], open = (state.openApps ?? []).filter((a) => !list.some((x) => x.toLowerCase() === a.toLowerCase()));
+    const add = (name) => { const n = String(name ?? '').trim(); if (n) act(`nocapture_add:${n}`); };
+    const input = el('input', { id: 'nocapture-name', 'aria-label': 'App name to never capture', placeholder: 'App name', autocomplete: 'off', spellcheck: false, maxLength: 80,
+      on: { keydown: (e) => { if (e.key === 'Enter') { add(e.target.value); e.target.value = ''; } } } });
+    return el('div', { className: 'nocapture' },
+      el('div', { className: 'setting' }, el('span', {}, 'Never-capture apps', el('small', { textContent: list.length ? "I never screenshot, read or click in these." : 'None yet. Add apps I should never look at.' }))),
+      list.map((x) => el('div', { className: 'setting' }, el('span', { textContent: x }),
+        el('span', { className: 'row-btns' }, link('Remove', () => act(`nocapture_remove:${x}`), { k: `nocapture_remove:${x}`, aria: `Remove ${x} from the never-capture list` })))),
+      open.length ? el('span', { className: 'px field select' },
+        el('select', { 'aria-label': 'Add an open app', 'data-k': 'nocapture-open', on: { change: (e) => { add(e.target.value); e.target.value = ''; } } },
+          el('option', { value: '', textContent: 'Add an open app…' }), open.map((a) => el('option', { value: a, textContent: a })))) : null,
+      el('div', { className: 'keyform' }, el('span', { className: 'px field' }, input), btn('Add', () => { add(input.value); input.value = ''; }, { k: 'nocapture-add' })),
+      el('p', { className: 'why wrap', textContent: 'Part of a name works too: Outlook covers Microsoft Outlook.' }));
+  }
   // Mac voices only on a Mac.
   const ttsNames = () => ({ fish: 'Fish Audio', gemini: 'Gemini', ...(state?.os === 'mac' ? { mac: 'Mac voices' } : {}) });
   function speakingPage() {
@@ -983,7 +999,7 @@
         toggle('Allow file edits and commands', 'Change files and run commands', state.actions, () => act('actions'), 'actions'),
         state.actions ? toggle('Skip Allow prompts', 'Go ahead without asking first. Blocked steps stay blocked.', state.skipAllow, () => act('skipallow'), 'skipallow') : null,
         state.localOnly != null ? toggle('Local-only mode', 'Only models on this computer or your network. Nothing goes to cloud AI services.', state.localOnly, () => act('localonly'), 'localonly') : null,
-        state.noCapture ? el('div', { className: 'setting' }, el('span', {}, 'Never-capture apps', el('small', { textContent: state.noCapture.length ? state.noCapture.join(', ') : 'None. Add app names to "noCapture" in Jarvis/Data/settings.json.' }))) : null,
+        state.noCapture ? noCaptureRows() : null,
         state.noCapture?.length && state.noCaptureAreas != null ? toggle('Also block my own captures', 'Ask About an Area and highlight circles skip never-capture apps too.', state.noCaptureAreas, () => act('nocaptureareas'), 'nocaptureareas') : null,
         state.learnSkills != null ? toggle('Learn skills', 'After a long task that worked, I keep the how-to for next time.', state.learnSkills, () => act('learnskills'), 'learnskills') : null,
         state.login ? toggle('Open at login', null, state.login.on, () => act('login'), 'login') : null,
