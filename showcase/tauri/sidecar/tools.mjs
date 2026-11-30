@@ -1,14 +1,14 @@
 // The agent's tools: screen capture, reading and working other apps (the "hands" helper), files, commands,
 // web pages and memory. Every file, command, URL and open goes through safety.mjs first.
 import { execFile, spawn } from 'node:child_process';
-import { existsSync } from 'node:fs';
+import { existsSync, realpathSync } from 'node:fs';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { createWebFetchTool, createWebSearchTool, runSideWebSearch, runSideWebSearchViaClaudeCode } from '@kenkaiiii/ggcoder/web';
 import { z } from 'zod';
 import { parseSipsSize, readProblem, rematch, sameBounds, shotFits, shotMap, shotProblem, shotUnits, snapRect, toScreen } from './pointing.mjs';
-import { ASK, BLOCK, checkDrawAction, checkFetch, checkOpen, checkRead, checkWrite, classifyCommand, isRiskyClick, isYes, riskyKind } from './safety.mjs';
+import { ASK, BLOCK, alwaysAsks, checkDrawAction, checkFetch, checkOpen, checkRead, checkWrite, classifyCommand, isRiskyClick, isYes, riskyKind } from './safety.mjs';
 import { CARDS, DrawArgs, LIMITS, checkDraw, createLists, createParts, createPhotos, describeParts, faviconFor, pickTextMatch, quizNote, resolveTargets, wholeLines } from './draw.mjs';
 import { plain } from './intro.mjs';
 import { linuxSession, seesPointer } from './platform.mjs';
@@ -210,6 +210,10 @@ export function frontLine(f, who = 'The user') {
 
 // Git settings a downloaded repo's own config could use to run a program from a "read-only" git status or log:
 // switched off for every command the agent runs (git reads GIT_CONFIG_COUNT/KEY/VALUE over every config file).
+// Hardening: commands run without the app's keys and tokens in their environment (a command, or a page that steered
+// the model, could print or send them). SSH_AUTH_SOCK stays so git over ssh still works; that push still asks.
+const SECRET_ENV = /(KEY|TOKEN|SECRET|PASSW(OR)?D|CREDENTIAL|COOKIE|SESSION|AUTH)/i;
+export const scrubEnv = (env) => Object.fromEntries(Object.entries(env).filter(([k]) => k === 'SSH_AUTH_SOCK' || !SECRET_ENV.test(k)));
 const GIT_SAFE = {
   GIT_CONFIG_COUNT: '4',
   GIT_CONFIG_KEY_0: 'core.fsmonitor', GIT_CONFIG_VALUE_0: 'false',
@@ -340,10 +344,38 @@ export function createTools({ allowActions, ui, ask, openUrl, onCommitments, foc
   }
   // A yes/no in an input bubble. Stop (or the turn ending) counts as no.
   // Only the yes/no is skipped (skipAllow: the user turned "Skip Allow prompts" on). BLOCK verdicts never reach here.
-  async function confirm(question, ctx) {
-    if (skipAllow()) return true;
+  // Hardening: { always: true } (deleting, sending, paying) asks even with "Skip Allow prompts" on.
+  async function confirm(question, ctx, { always = false } = {}) {
+    if (skipAllow() && !always) return true;
     const answer = await ask({ placeholder: question, choices: ['Allow', "Don't allow"] }, ctx?.signal);
     return isYes(answer);
+  }
+
+  // Hardening: the folders the file tools read without asking: the second brain, the working folder (~/Jarvis for the
+  // chat) and an agent's own folder. Never the whole home folder. Anything else asks first.
+  const fwd = (p) => String(p ?? '').replace(/\\/g, '/').replace(/(.)\/$/, '$1');
+  const real = (p) => { try { return fwd(realpathSync.native(p)); } catch { return fwd(p); } };
+  const readRoots = () => [fileDir(), workdir, own].filter(Boolean).map((d) => real(expand(d))).filter((d) => d !== fwd(HOME));
+  const inReadRoots = (abs) => { const r = real(abs); return readRoots().some((d) => r === d || r.startsWith(d + '/')); };
+  // Hardening: the request (turn) in which a local file was last read. Once one has been, anything that sends data out
+  // (web_fetch, opening a link) asks first: a page or screen that steers the model could otherwise read a file and
+  // put its contents in a web address.
+  let localReadTurn = -1;
+  const markLocalRead = () => { localReadTurn = turn; };
+  const readThisTurn = () => localReadTurn === turn;
+  async function checkedRead(p, ctx, opts = {}) {
+    const abs = allowed(checkRead(p, HOME, opts));
+    if (!inReadRoots(abs) && !(await confirm(`Read ${p}? It's outside your notes and Jarvis folders.`, ctx))) {
+      throw new Error(`${userName} said no, so I didn't read ${p}. Work with the notes and Jarvis folders, or ask them first.`);
+    }
+    markLocalRead();
+    return abs;
+  }
+  async function outboundOk(url, ctx) {
+    if (!readThisTurn()) return true;
+    let host = String(url);
+    try { host = new URL(String(url)).host; } catch {}
+    return confirm(`Send a request to ${host}? A file on this computer was read in this request, and a web address can carry its contents out.`, ctx);
   }
 
   // The helper's screenshot: one window or app (even behind others), or the screen; shrunk by the helper itself.
@@ -534,7 +566,7 @@ export function createTools({ allowActions, ui, ask, openUrl, onCommitments, foc
       const b = hits[0]?.bounds;
       if (!Array.isArray(b) || b.length !== 4 || !b.every(Number.isFinite)) throw err;
       const words = String(hits[0].text ?? q).trim() || q;
-      if (!s.confirmed && isRiskyClick(words) && !(await confirm(`Click "${words}"? It could delete, pay, send or sign out.`, ctx))) {
+      if (!s.confirmed && isRiskyClick(words) && !(await confirm(`Click "${words}"? It could delete, pay, send, share or submit something.`, ctx, { always: true }))) {
         throw Object.assign(new Error(`${userName} said no, so I didn't click "${words}" (nothing after it ran either).`), { partial: i > 0 });
       }
       const before = err.done ?? plan.steps.slice(0, i).map((x) => x.do);
@@ -897,7 +929,7 @@ export function createTools({ allowActions, ui, ask, openUrl, onCommitments, foc
               if (!inThisPlan.has(kind) && !(key && allowedClicks.keys.has(key))) {
                 const where = appName === 'front' ? '' : ` in ${appName}`;
                 const covers = key ? ` Allow covers every "${kind}" click there for the rest of this request.` : '';
-                if (!(await confirm(`Click "${label}"${where}? It could delete, pay, send or sign out.${covers}`, ctx))) {
+                if (!(await confirm(`Click "${label}"${where}? It could delete, pay, send, share or submit something.${covers}`, ctx, { always: true }))) {
                   throw new Error(`${userName} said no, so I didn't click "${label}" (nothing after it ran either).`);
                 }
                 inThisPlan.add(kind);
@@ -974,21 +1006,21 @@ A drawing stays until the user clears it or the window changes; your next drawin
     {
       name: 'read_file', description: 'Read a text file. Paths may start with ~. Files with passwords or keys (.ssh, .env, auth.json, keychains) are off limits.',
       parameters: z.object({ path: z.string() }),
-      execute: async ({ path: p }) => clip(await fs.readFile(allowed(checkRead(at(p), HOME)), 'utf8'), 60_000),
+      execute: async ({ path: p }, ctx) => clip(await fs.readFile(await checkedRead(at(p), ctx), 'utf8'), 60_000),
     },
     {
       name: 'list_files', description: 'List the files and folders in a directory.',
       parameters: z.object({ dir: z.string() }),
-      execute: async ({ dir }) => {
-        const ents = await fs.readdir(allowed(checkRead(at(dir), HOME)), { withFileTypes: true });
+      execute: async ({ dir }, ctx) => {
+        const ents = await fs.readdir(await checkedRead(at(dir), ctx), { withFileTypes: true });
         return ents.slice(0, 300).map((e) => (e.isDirectory() ? e.name + '/' : e.name)).join('\n') + (ents.length > 300 ? `\n…and ${ents.length - 300} more` : '');
       },
     },
     {
       name: 'search_files', description: `Search file contents under a specific folder for a text pattern (regex). Not your whole home folder: that trips macOS privacy prompts. To find files by name anywhere, use run_command with ${process.platform === 'darwin' ? 'mdfind' : LINUX ? 'find or locate' : 'dir /s'}.`,
       parameters: z.object({ pattern: z.string(), dir: z.string() }),
-      execute: async ({ pattern, dir }) => {
-        const d = allowed(checkRead(at(dir), HOME, { recursive: true }));
+      execute: async ({ pattern, dir }, ctx) => {
+        const d = await checkedRead(at(dir), ctx, { recursive: true });
         // -e and -- keep a pattern like "--pre=cmd" from being read as an option (rg --pre runs programs).
         let r = await run('rg', ['-n', '--max-count', '5', '--max-columns', '200', '-e', pattern, '--', d]);
         if (r.err?.code === 'ENOENT') r = await run('grep', ['-rnI', '-m', '5', '-E', '-e', pattern, '--', d]);
@@ -1002,7 +1034,7 @@ A drawing stays until the user clears it or the window changes; your next drawin
         if (!allowActions()) throw new Error(actionsOff);
         p = at(p);
         const exists = await fs.stat(expand(p)).then(() => true, () => false);
-        const v = checkWrite(p, HOME, { exists, own, readOnly: readOnly() });
+        const v = checkWrite(p, HOME, { exists, own, readOnly: readOnly(), roots: readRoots() });
         const f = allowed(v);
         if (v.level === ASK && !(await confirm(v.reason, ctx))) throw new Error(`${userName} said no, so I didn't write ${p}.`);
         await fs.mkdir(path.dirname(f), { recursive: true });
@@ -1016,13 +1048,16 @@ A drawing stays until the user clears it or the window changes; your next drawin
       execute: async ({ command }, ctx) => {
         if (!allowActions()) throw new Error(actionsOff);
         const cwd = fileDir() || workdir;
-        const v = classifyCommand(command, HOME, { exists: existsSync, cwd, own, readOnly: readOnly() });
+        const v = classifyCommand(command, HOME, { exists: existsSync, cwd, own, readOnly: readOnly(), roots: readRoots() });
         if (v.level === BLOCK) throw new Error(`Blocked for safety: ${v.reason} Don't try to get around this; tell ${userName} what you wanted to do instead.`);
-        if (v.level === ASK && !(await confirm(`Run \`${command.length > 70 ? command.slice(0, 67) + '…' : command}\`?${v.reason ? ' ' + v.reason : ''}`, ctx))) {
+        // Hardening: deleting, sending or uploading asks even with "Skip Allow prompts" on.
+        const always = alwaysAsks(command);
+        if ((v.level === ASK || always) && !(await confirm(`Run \`${command.length > 70 ? command.slice(0, 67) + '…' : command}\`?${v.reason || always ? ' ' + (v.reason || always) : ''}`, ctx, { always: !!always }))) {
           throw new Error(`${userName} said no, so the command didn't run.`);
         }
         const [sh, shArgs, shOpts] = shellFor(command);
-        const r = await run(sh, shArgs, { ...shOpts, cwd, env: { ...process.env, ...GIT_SAFE } });
+        markLocalRead(); // Hardening: a command can read any file, so later fetches in this request ask.
+        const r = await run(sh, shArgs, { ...shOpts, cwd, env: { ...scrubEnv(process.env), ...GIT_SAFE } });
         const out = clip((r.stdout + (r.stderr ? `\n[stderr]\n${r.stderr}` : '')).trim() || '(no output)', 12_000);
         if (r.err && r.err.code !== 0) throw new Error(`Exit ${r.err.code ?? r.err.signal}\n${out}`);
         return out;
@@ -1033,17 +1068,24 @@ A drawing stays until the user clears it or the window changes; your next drawin
       const side = sideSearchFor(await Promise.resolve().then(sideSearch).catch(() => null));
       return side ? side(req) : null;
     }),
-    createWebFetchTool(undefined, { guardUrl: guardFetch }),
+    // Hardening: after a local file was read in this request, every fetch asks first (see outboundOk).
+    createWebFetchTool(undefined, { guardUrl: async (url) => {
+      const blocked = await guardFetch(url);
+      if (blocked) return blocked;
+      return (await outboundOk(url)) ? null : `Blocked: ${userName} said no to sending a request to that site after a local file was read.`;
+    } }),
     {
       name: 'open', description: 'Open a website, a file or folder, or an app by name (e.g. "Safari", "https://skool.com", "~/Documents"). Links open in the default browser; set app to open one in a particular browser or app (e.g. app "Safari" when the user says "in Safari").',
       parameters: z.object({ target: z.string(), app: z.string().optional() }),
-      execute: async ({ target, app }) => {
+      execute: async ({ target, app }, ctx) => {
         let t = String(target).trim();
         // A bare web address ("example.com", "www.bbc.co.uk/news") is a link, not an app name: it used to fail as
         // "Unable to find application named example.com" and cost a retry. App bundles ("Notes.app") stay apps.
         if (/^(?:[a-z0-9-]+\.)+[a-z]{2,}(?::\d+)?(?:[/?#]\S*)?$/i.test(t) && !/\.app$/i.test(t)) t = `https://${t}`;
         const isFile = /^[~/.]/.test(t) && await fs.stat(expand(t)).then((s) => s.isFile() && (s.mode & 0o111) !== 0, () => false);
         allowed(checkOpen(t, HOME, { executable: isFile }));
+        // Hardening: opening a web link sends its address out, like web_fetch.
+        if (/^https?:/i.test(t) && !(await outboundOk(t, ctx))) throw new Error(`${userName} said no, so I didn't open ${t}.`);
         agentChangesScreen();
         lastRead = null; // an app or page comes to the front: act_in_app's "front" isn't the window read before any more
         // mailto: has no //, but it's a link too (it used to be taken for an app name and fail).

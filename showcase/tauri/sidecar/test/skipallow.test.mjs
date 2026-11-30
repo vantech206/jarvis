@@ -21,13 +21,23 @@ function runCommandWith({ skipAllow, answer }) {
   return { run, file, asked, workdir };
 }
 
-// 1. Skip on: the command runs and ask is never called.
+// 1. Skip on: an ASK command that doesn't delete or send (mv) runs and ask is never called.
 {
   const { run, file, asked, workdir } = runCommandWith({ skipAllow: true, answer: null });
-  const out = await run.execute({ command: 'rm -f x.txt' }, undefined);
+  const out = await run.execute({ command: 'mv x.txt y.txt' }, undefined);
   assert.deepEqual(asked, [], 'skipAllow on: no Allow question');
   assert.equal(fs.existsSync(file), false, 'skipAllow on: the command ran');
+  assert.equal(fs.existsSync(path.join(workdir, 'y.txt')), true, 'skipAllow on: the file moved');
   assert.equal(typeof out, 'string');
+  fs.rmSync(workdir, { recursive: true, force: true });
+}
+
+// 1b. Hardening: skip on, but deleting still asks, and a no keeps the file.
+{
+  const { run, file, asked, workdir } = runCommandWith({ skipAllow: true, answer: null });
+  await assert.rejects(run.execute({ command: 'rm -f x.txt' }, undefined), /said no/, 'skipAllow on: rm still asks');
+  assert.equal(asked.length, 1, 'skipAllow on: rm asked once');
+  assert.equal(fs.existsSync(file), true, 'skipAllow on: rm did not run after a no');
   fs.rmSync(workdir, { recursive: true, force: true });
 }
 

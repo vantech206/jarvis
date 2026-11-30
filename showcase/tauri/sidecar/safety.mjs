@@ -41,6 +41,14 @@ const NO_WRITE = [
   /(^|\/)\.config\/(autostart|autostart-scripts|systemd|environment\.d|plasma-workspace\/(env|shutdown))(\/|$)/,
   /(^|\/)\.local\/share\/(systemd|dbus-1|applications|kservices[56]?)(\/|$)/, /\.desktop$/i,
   /(^|\/)\.(xprofile|xinitrc|xsession|xsessionrc|pam_environment|bash_login|bash_logout)$/,
+  // Hardening: more places that run code on their own later. Git's own config and hooks (also inside any repo),
+  // Python's start-up files, editors' and tools' rc files, VS Code tasks, direnv, folders early on PATH, and macOS
+  // scripts, services and folder actions.
+  /(^|\/)\.config\/git(\/|$)/, /(^|\/)\.git\/(config|hooks)(\/|$)/,
+  /\.pth$/i, /(^|\/)(sitecustomize|usercustomize)\.py$/, /(^|\/)\.pythonrc(\.py)?$/, /(^|\/)\.ipython\/profile_[^/]+\/startup(\/|$)/,
+  /(^|\/)\.(vimrc|gvimrc|exrc|nanorc|emacs|tmux\.conf|screenrc|curlrc|wgetrc|yarnrc|yarnrc\.yml|envrc)$/, /(^|\/)\.(vim|emacs\.d)(\/|$)/, /(^|\/)\.config\/nvim(\/|$)/,
+  /(^|\/)\.vscode\/(tasks|settings|launch)\.json$/, /\/Code( - Insiders)?\/User\/(settings|tasks|keybindings)\.json$/i,
+  /^(\.local\/bin|bin)(\/|$)/, /(^|\/)Library\/(Scripts|Workflows|Services)(\/|$)/,
 ];
 const SYSTEM_ROOTS = ['/System', '/usr', '/bin', '/sbin', '/etc', '/private', '/Library', '/Applications', '/var', '/opt', '/cores'];
 
@@ -77,7 +85,7 @@ const bothOf = (abs) => { const r = realOf(abs); return samePath(r, abs) ? [abs]
 
 // Buttons that delete, pay, send or sign out: Sidekick needs the user's yes before clicking one,
 // even if it was asked to "show" it. Kept in sync with RISKY in hands/main.swift.
-export const RISKY_CLICK = /(?:^|[^\p{L}])(delete|remove|erase|destroy|wipe|reset|deactivate|close (my |your )?account|cancel (my |your |the )?(subscription|plan|membership|account|order)|unsubscribe|pay|purchase|buy|place (the |your )?order|checkout|check out|confirm (payment|order|purchase|transfer)|send|transfer|withdraw|uninstall|empty trash|discard|sign out|log out|logout|format|revoke|publish|eliminar|borrar|pagar|comprar|enviar|cerrar sesi[oó]n|supprimer|effacer|payer|acheter|envoyer|se d[eé]connecter|d[eé]connexion|l[oö]schen|entfernen|bezahlen|kaufen|senden|abmelden|excluir|apagar|terminar sess[aã]o|elimina|cancella|paga|acquista|invia|esci|verwijderen|betalen|kopen|verzenden|uitloggen|afmelden|padam|hapus|bayar|beli|hantar|kirim|log keluar|nyahlanggan)(?![\p{L}])|删除|刪除|移除|清空|支付|付款|购买|購買|发送|發送|退出登录|登出|注销|削除|消去|支払|購入|送信|ログアウト|退会|삭제|결제|구매|전송|보내기|로그아웃/iu;
+export const RISKY_CLICK = /(?:^|[^\p{L}])(delete|remove|erase|destroy|wipe|reset|deactivate|close (my |your )?account|cancel (my |your |the )?(subscription|plan|membership|account|order)|unsubscribe|pay|purchase|buy|place (the |your )?order|checkout|check out|confirm (payment|order|purchase|transfer)|send|transfer|withdraw|uninstall|empty trash|discard|sign out|log out|logout|format|revoke|publish|submit|approve|accept|post|merge|share|sign(?![\s-]?(?:in|up|out)(?![\p{L}]))|eliminar|borrar|pagar|comprar|enviar|cerrar sesi[oó]n|supprimer|effacer|payer|acheter|envoyer|se d[eé]connecter|d[eé]connexion|l[oö]schen|entfernen|bezahlen|kaufen|senden|abmelden|excluir|apagar|terminar sess[aã]o|elimina|cancella|paga|acquista|invia|esci|verwijderen|betalen|kopen|verzenden|uitloggen|afmelden|padam|hapus|bayar|beli|hantar|kirim|log keluar|nyahlanggan)(?![\p{L}])|删除|刪除|移除|清空|支付|付款|购买|購買|发送|發送|退出登录|登出|注销|削除|消去|支払|購入|送信|ログアウト|退会|삭제|결제|구매|전송|보내기|로그아웃/iu;
 export const isRiskyClick = (label) => RISKY_CLICK.test(String(label ?? ''));
 // Which kind of risky click a label is ("Delete post" → "delete"), so one yes can cover the same kind and no other.
 export function riskyKind(label) {
@@ -128,8 +136,10 @@ export function inReadOnly(p, home, readOnly = []) {
 
 /** write_file. Existing files need a yes; secrets, startup files and system folders never. `own`: a folder that is
  *  the writer's own (an agent's folder), where overwriting needs no yes; only where the path really leads counts.
- *  `readOnly`: folders nothing may be written in (see inReadOnly). */
-export function checkWrite(p, home, { exists = false, own = null, readOnly = [] } = {}) {
+ *  `readOnly`: folders nothing may be written in (see inReadOnly).
+ *  `roots` (hardening): when given, the folders new files go in without asking (the notes and Jarvis folders); a new
+ *  file anywhere else in the home folder asks. Left out, any new file in the home folder is fine, as before. */
+export function checkWrite(p, home, { exists = false, own = null, readOnly = [], roots = null } = {}) {
   home = slash(home);
   const abs = norm(p, home), r = rel(abs, home), all = bothOf(abs);
   if (inReadOnly(abs, home, readOnly)) return { ...verdict(BLOCK, READ_ONLY_REASON), path: abs };
@@ -145,6 +155,11 @@ export function checkWrite(p, home, { exists = false, own = null, readOnly = [] 
     if (all.every(within)) return { ...verdict(SAFE), path: abs };
   }
   if (exists) return { ...verdict(ASK, `Overwrite ${r || abs}?`), path: abs };
+  if (Array.isArray(roots)) {
+    const dirs = roots.filter(Boolean).flatMap((d) => { const o = norm(d, home); return [o, realOf(o)]; }).filter((d) => d !== home && d !== realHome);
+    const ok = (a) => /^\/(private\/)?tmp\//.test(a) || dirs.some((d) => a === d || a.startsWith(d + '/'));
+    if (!all.every(ok)) return { ...verdict(ASK, `Create ${r || abs}? It's outside your notes and Jarvis folders.`), path: abs };
+  }
   return { ...verdict(SAFE), path: abs };
 }
 
@@ -232,7 +247,7 @@ const READ_ONLY = new Set([
   'cat', 'head', 'tail', 'less', 'more', 'wc', 'file', 'stat', 'du', 'df', 'tree', 'basename', 'dirname', 'realpath', 'readlink',
   'grep', 'egrep', 'fgrep', 'rg', 'ag', 'find', 'fd', 'mdfind', 'mdls', 'locate', 'sort', 'uniq', 'cut', 'tr', 'column', 'jq', 'diff', 'cmp',
   'ps', 'pgrep', 'top', 'vm_stat', 'sysctl', 'system_profiler', 'ioreg', 'pmset', 'defaults', 'networksetup', 'scutil', 'ifconfig',
-  'sw_vers', 'arch', 'nproc', 'env', 'printenv', 'true', 'false', 'test', 'seq', 'expr', 'bc', 'md5', 'shasum', 'cksum', 'xxd', 'od',
+  'sw_vers', 'arch', 'nproc', 'true', 'false', 'test', 'seq', 'expr', 'bc', 'md5', 'shasum', 'cksum', 'xxd', 'od',
   'man', 'tldr', 'git', 'npm', 'node', 'python3', 'python', 'brew', 'cargo', 'rustc', 'go', 'java', 'ruby', 'pip', 'pip3',
 ]);
 // For tools that change things depending on the subcommand, these subcommands only look.
@@ -245,7 +260,7 @@ const READ_ONLY_SUB = {
   cargo: /^(--version|-V|tree|metadata|search)\b/, pip: /^(list|show|freeze|--version|search)\b/, pip3: /^(list|show|freeze|--version)\b/,
   defaults: /^(read|domains|find|read-type)\b/, networksetup: /^-(list|get)/, pmset: /^-g\b/,
   node: /^(-v|--version)$/, python3: /^(-V|--version)$/, python: /^(-V|--version)$/, ruby: /^(-v|--version)$/, go: /^(version|env)\b/,
-  java: /^(-version|--version)$/, rustc: /^(-V|--version)$/, env: /^$/, printenv: /^$/,
+  java: /^(-version|--version)$/, rustc: /^(-V|--version)$/,
 };
 
 // The program only looks, whatever paths it's given: the READ_ONLY list's rule (and sed -n …p), without side effects.
@@ -290,6 +305,11 @@ function checkSimple(text, pipeIn, home, cwd = home, opts = {}) {
   const pathArgs = args.map(at);
   const name = prog.name.replace(/^(mkfs|newfs|fsck)[._].*$/, '$1').toLowerCase();
   const joined = args.join(' ');
+  // Hardening: printing the environment (env or printenv on their own, export -p, declare -x, set) can show API keys
+  // and tokens, so it asks.
+  const ENV_DUMP = 'It prints environment variables, which can hold API keys and tokens.';
+  if (!name && ws.some((w) => path.basename(slash(w)) === 'env')) return verdict(ASK, ENV_DUMP);
+  if (name === 'printenv' || (name === 'export' && /(^|\s)-p\b/.test(joined)) || (name === 'declare' && /(^|\s)-[a-z]*[xp]/.test(joined)) || (name === 'set' && !joined.trim())) return verdict(ASK, ENV_DUMP);
   if (!name) return verdict(SAFE);
   if (BLOCKED_PROGRAMS[name]) return verdict(BLOCK, `\`${name}\` ${BLOCKED_PROGRAMS[name]}.`);
   // A command that may change things never names a path in a read-only folder (rm, mv, touch, sed -i, find -delete…).
@@ -320,7 +340,7 @@ function checkSimple(text, pipeIn, home, cwd = home, opts = {}) {
   if (pipeIn && SHELLS.has(name)) return verdict(BLOCK, `piping into \`${name}\` runs code that hasn't been checked (like a downloaded script).`);
   if (SHELLS.has(name) && /(^|\s)-(c|e)\b/.test(joined) && !READ_ONLY_SUB[name]?.test(joined)) {
     const inner = joined.replace(/^.*?-(c|e)\s+/, '');
-    const v = classifyCommand(inner, home, { cwd, own: opts.own, readOnly: opts.readOnly });
+    const v = classifyCommand(inner, home, { cwd, own: opts.own, readOnly: opts.readOnly, roots: opts.roots });
     return v.level === SAFE ? verdict(ASK) : v;
   }
   if (['eval', 'source', '.'].includes(name)) return verdict(ASK);
@@ -371,8 +391,9 @@ function checkSimple(text, pipeIn, home, cwd = home, opts = {}) {
   // Making folders is like write_file making a new file: fine where writing is, a yes elsewhere, never where it's blocked.
   if (name === 'mkdir') {
     for (const a of pathArgs.filter((x) => !x.startsWith('-'))) {
-      const w = checkWrite(a, home, { own: opts.own, readOnly: opts.readOnly });
+      const w = checkWrite(a, home, { own: opts.own, readOnly: opts.readOnly, roots: opts.roots });
       if (w.level === BLOCK) return w.path.startsWith(slash(home) + '/') || /^\/(private\/)?tmp\//.test(w.path) ? verdict(BLOCK, w.reason) : verdict(ASK, w.reason);
+      if (w.level === ASK) return verdict(ASK, w.reason); // hardening: outside the allowed folders
     }
     return verdict(SAFE);
   }
@@ -422,8 +443,25 @@ function unrollLoop(s) {
   return pre + vals.map((x) => body.replace(new RegExp(`\\$\\{?${v}\\}?(?!\\w)`, 'g'), x)).join(' && ') + post;
 }
 
+/** Hardening: why a command must ask even with "Skip Allow prompts" on (it deletes, sends or uploads something),
+ *  or null. Checked on top of classifyCommand, which still decides SAFE / ASK / BLOCK. */
+export function alwaysAsks(cmd) {
+  const s = String(cmd ?? '');
+  for (const part of splitCommand(s) ?? [{ text: s }]) {
+    const prog = program(words(part.text)), name = prog.name.toLowerCase(), joined = prog.args.join(' ');
+    if (['rm', 'rmdir', 'unlink', 'trash', 'del', 'erase', 'rd', 'shred', 'srm'].includes(name)) return 'It deletes files.';
+    if ((name === 'find' || name === 'fd') && /(^|\s)(-delete|-exec|-execdir|-x|-X|--exec(-batch)?)\b/.test(joined)) return 'It deletes or changes files it finds.';
+    if (name === 'git' && /^(-C\s+\S+\s+)?(push|clean|send-email|reset\s+--hard|branch\s+(-D|--delete)|tag\s+(-d|--delete)|stash\s+(drop|clear))\b/.test(joined)) return 'It deletes work or sends it somewhere.';
+    if (['mail', 'mailx', 'sendmail', 'mutt', 'msmtp', 'scp', 'sftp', 'ftp', 'nc', 'ncat', 'netcat', 'telnet'].includes(name)) return 'It sends something to another computer.';
+    if (name === 'rsync' && /\S+:/.test(joined)) return 'It sends something to another computer.';
+    if (name === 'curl' && /(^|\s)(-d|--data(-\w+)?|-F|--form(-string)?|-T|--upload-file|--json|(-X|--request)\s*(POST|PUT|PATCH|DELETE))\b/i.test(joined)) return 'It sends data to a website.';
+    if (name === 'wget' && /--(post|body)-(data|file)\b|--method[= ](POST|PUT|PATCH|DELETE)\b/i.test(joined)) return 'It sends data to a website.';
+  }
+  return null;
+}
+
 /** `cwd`: the folder the command starts in (default home); `own`: the runner's own folder (see checkWrite). */
-export function classifyCommand(cmd, home, { exists, cwd: start = null, own = null, readOnly = [] } = {}) {
+export function classifyCommand(cmd, home, { exists, cwd: start = null, own = null, readOnly = [], roots = null } = {}) {
   home = slash(home);
   const s0 = String(cmd ?? '').trim();
   const s = unrollLoop(s0) ?? s0;
@@ -436,7 +474,7 @@ export function classifyCommand(cmd, home, { exists, cwd: start = null, own = nu
   // The folder each part runs in, so relative paths after a cd are checked where they really point. null: unknown.
   let cwd = start ? norm(start, home) : home;
   for (const p of parts) {
-    let v = checkSimple(p.text, p.pipeIn, home, cwd ?? home, { own, readOnly });
+    let v = checkSimple(p.text, p.pipeIn, home, cwd ?? home, { own, readOnly, roots });
     // Where it runs can't be told (cd into a wildcard or a variable): with read-only folders, nothing that changes.
     if (cwd == null && readOnly?.length && v.level !== SAFE) return verdict(BLOCK, `${READ_ONLY_REASON} I can't tell which folder that runs in, so I won't change anything there.`);
     if (cwd == null && v.level === SAFE) v = verdict(ASK, "I can't tell which folder that runs in.");
@@ -444,7 +482,7 @@ export function classifyCommand(cmd, home, { exists, cwd: start = null, own = nu
     if (v.level !== BLOCK && v.level !== SAFE && cwd != null && inReadOnly(cwd, home, readOnly)) return verdict(BLOCK, READ_ONLY_REASON);
     for (const r of redirectTargets(p.text)) {
       const t = /^~/.test(r) || isAbs(slash(r)) ? r : path.join(cwd ?? home, slash(r));
-      const w = checkWrite(t, home, { exists: !exists || !!exists(norm(t, home)), own, readOnly });
+      const w = checkWrite(t, home, { exists: !exists || !!exists(norm(t, home)), own, readOnly, roots });
       if (w.level === BLOCK) return verdict(BLOCK, w.reason);
       if ((w.level === ASK || cwd == null || /[$`*?{]/.test(r)) && v.level === SAFE) v = verdict(ASK, w.reason);
     }
@@ -545,7 +583,11 @@ export function checkLink(url) {
 }
 
 /** A yes from the user, typed or spoken. */
-export const isYes = (text) => /^\s*(y|yes|yeah|yep|yup|ok|okay|sure|go|go ahead|do it|run it|allow|confirm)\b/i.test(String(text ?? ''));
+// Hardening: a yes has to start like one and say nothing against it. "ok wait, no", "go back", "sure? no, stop" and
+// "don't allow" are no; a bare "go" is no longer a yes.
+const YES_START = /^\s*(y|yes|yeah|yep|yup|ok|okay|sure|go ahead|do it|run it|allow|confirm)\b/i;
+const YES_UNDONE = /\b(no|nope|not|don'?t|do not|stop|wait|cancel|never|hold on|hold off|abort|deny)\b|n't\b/i;
+export const isYes = (text) => { const t = String(text ?? ''); return YES_START.test(t) && !YES_UNDONE.test(t); };
 
 // ---------- drawing on screen ----------
 
