@@ -329,11 +329,9 @@ const setup = ({ tools = [], key = 'k', answer = null, newTurn, now } = {}) => {
   call.hangUp('tap');
   // sidekick.mjs routes the helper's live_look there, only in Live.
   const src = fs.readFileSync(new URL('../sidekick.mjs', import.meta.url), 'utf8');
-  // (Hardening: after the never-capture check for your own captures, areaOk.)
-  const liveLook = src.slice(src.indexOf("m.type === 'live_look'"), src.indexOf("m.type === 'live_look'") + 900);
-  assert.match(liveLook, /if \(voiceModeOf\(config\) !== 'live'\) drop\(\);\n\s*else areaOk\(m\.area\?\.rect\)\.then\(\(ok\) => \(ok \? lookAtArea\(liveCall, m\.area,/);
+  assert.match(src, /m\.type === 'live_look'\) \{ if \(voiceModeOf\(config\) === 'live'\) lookAtArea\(liveCall, m\.area,/);
   // A Classic reply still streaming or speaking is stopped before the circle opens a call, like a plain tap does.
-  assert.match(liveLook, /quiet: \(\) => \{ interruptQuietly\('live'\); speech\.stop\(\); \}/);
+  assert.match(src, /m\.type === 'live_look'\)[^\n]*quiet: \(\) => \{ interruptQuietly\('live'\); speech\.stop\(\); \}/);
 }
 
 { // A circle that opens a call first quiets whatever Classic is doing (quiet runs before the call opens); one drawn

@@ -983,8 +983,6 @@
         toggle('Allow file edits and commands', 'Change files and run commands', state.actions, () => act('actions'), 'actions'),
         state.actions ? toggle('Skip Allow prompts', 'Go ahead without asking first. Blocked steps stay blocked.', state.skipAllow, () => act('skipallow'), 'skipallow') : null,
         state.localOnly != null ? toggle('Local-only mode', 'Only models on this computer or your network. Nothing goes to cloud AI services.', state.localOnly, () => act('localonly'), 'localonly') : null,
-        state.noCapture ? el('div', { className: 'setting' }, el('span', {}, 'Never-capture apps', el('small', { textContent: state.noCapture.length ? state.noCapture.join(', ') : 'None. Add app names to "noCapture" in Jarvis/Data/settings.json.' }))) : null,
-        state.noCapture?.length && state.noCaptureAreas != null ? toggle('Also block my own captures', 'Ask About an Area and highlight circles skip never-capture apps too.', state.noCaptureAreas, () => act('nocaptureareas'), 'nocaptureareas') : null,
         state.learnSkills != null ? toggle('Learn skills', 'After a long task that worked, I keep the how-to for next time.', state.learnSkills, () => act('learnskills'), 'learnskills') : null,
         state.login ? toggle('Open at login', null, state.login.on, () => act('login'), 'login') : null,
         state.sync ? el('div', { className: 'setting' },
