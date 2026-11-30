@@ -5,7 +5,7 @@ import https from 'node:https';
 import os from 'node:os';
 import fs from 'node:fs';
 import path from 'node:path';
-import { CLOUD_AI_HOSTS, captureRefusal, installLocalOnlyGuard, isCloudAiHost, noCaptureList, onNoCapture } from '../privacy.mjs';
+import { CLOUD_AI_HOSTS, areaRefusal, captureRefusal, installLocalOnlyGuard, isCloudAiHost, noCaptureList, onNoCapture } from '../privacy.mjs';
 import { voiceModeOf } from '../voicemode.mjs';
 
 // ---------- which hosts are cloud AI ----------
@@ -53,6 +53,23 @@ assert.equal(captureRefusal('window:3', ['Outlook'], wins), null);
 assert.match(captureRefusal('Outlook', ['outlook'], null), /never-capture/, 'naming a listed app is refused');
 assert.equal(captureRefusal('Notes', ['Outlook'], null), null);
 assert.match(captureRefusal('screen', ['Outlook'], null), /can't check/, "unknown windows: a whole-screen shot is refused");
+
+// ---------- your own captures, when "Also block my own captures" is on ----------
+{
+  const W = [
+    { app: 'Notes', bounds: [0, 0, 400, 400] },          // front
+    { app: 'Outlook', bounds: [100, 100, 600, 500] },    // behind Notes, sticks out to the right and below
+    { app: 'Safari', bounds: [0, 0, 1400, 900] },
+  ];
+  assert.equal(areaRefusal([50, 50, 100, 100], [], W), null, 'an empty list never refuses');
+  assert.equal(areaRefusal([1000, 700, 100, 100], ['Outlook'], W), null, 'an area away from the listed app is fine');
+  assert.match(areaRefusal([500, 300, 100, 100], ['Outlook'], W), /Outlook .*in that area/, 'an area over the visible part of a listed app is refused');
+  assert.equal(areaRefusal([150, 150, 100, 100], ['Outlook'], W), null, 'a part covered by a window in front of it is not visible, so fine');
+  assert.match(areaRefusal([350, 350, 100, 100], ['Outlook'], W), /Outlook/, 'half covered, half showing: refused');
+  assert.match(areaRefusal(null, ['Outlook'], W), /window showing/, "an area that isn't known (⌃⌥A): refused while a listed app shows");
+  assert.equal(areaRefusal(null, ['Mail'], W), null);
+  assert.match(areaRefusal([0, 0, 10, 10], ['Outlook'], null), /can't check/);
+}
 
 // ---------- the tools refuse listed apps before capturing anything ----------
 {
