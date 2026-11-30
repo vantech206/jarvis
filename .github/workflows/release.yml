@@ -74,7 +74,7 @@ jobs:
 
       - name: Install sidecar dependencies
         working-directory: showcase/tauri/sidecar
-        run: npm ci
+        run: npm ci --ignore-scripts # hardening: no install scripts from dependencies run on the build machine
 
       - name: Test sidecar
         working-directory: showcase/tauri/sidecar
@@ -317,6 +317,8 @@ jobs:
             local name="$1"; shift
             [ $# -gt 0 ] || return 0
             cp "$1" "$name"; files+=("$name")
+            # Hardening: a SHA-256 beside each file; get.sh and get.ps1 refuse a download that doesn't match it.
+            (sha256sum "$name" 2>/dev/null || shasum -a 256 "$name") | cut -d' ' -f1 > "$name.sha256"; files+=("$name.sha256")
             if [ -f "$1.sig" ]; then cp "$1.sig" "$name.sig"; files+=("$name.sig"); fi
           }
           stage "Jarvis-$P.dmg" $B/dmg/*.dmg
