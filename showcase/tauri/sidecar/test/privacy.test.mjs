@@ -42,6 +42,11 @@ assert.equal(voiceModeOf({ voiceMode: 'live', localOnly: true }), 'classic');
 // ---------- never-capture apps ----------
 assert.deepEqual(noCaptureList([' 1Password ', '', 'Outlook', 'outlook', 'Outlook', null]), ['1Password', 'Outlook', 'outlook']);
 assert.ok(onNoCapture('Microsoft Outlook.app', ['microsoft outlook']) && onNoCapture('com.1password.1password', ['com.1password.1password']) && !onNoCapture('Notes', ['Outlook']));
+// Part of a name works: whole words only, and a bundle id must match whole.
+assert.ok(onNoCapture('Microsoft Outlook', ['Outlook']) && onNoCapture('Google Chrome', ['chrome']) && onNoCapture('Microsoft Teams (work or school)', ['Microsoft Teams']));
+assert.ok(!onNoCapture('Mailspring', ['Mail']) && !onNoCapture('Outlookish', ['Outlook']) && !onNoCapture('com.microsoft.Outlook2', ['com.microsoft.Outlook']));
+assert.match(captureRefusal('screen', ['Outlook'], [{ id: 9, app: 'Microsoft Outlook' }]), /Microsoft Outlook/);
+assert.match(areaRefusal([10, 10, 50, 50], ['Outlook'], [{ app: 'Microsoft Outlook', bounds: [0, 0, 500, 500] }]), /Microsoft Outlook/, 'own captures use the same matching');
 const wins = [{ id: 1, app: 'Safari', frontApp: true }, { id: 2, app: 'Outlook' }, { id: 3, app: 'Notes' }];
 assert.equal(captureRefusal('screen', [], wins), null, 'an empty list never refuses');
 assert.match(captureRefusal('screen', ['Outlook'], wins), /Outlook .*whole screen/, 'the whole screen is refused while a listed app has a window');
