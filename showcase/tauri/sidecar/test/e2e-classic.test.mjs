@@ -345,6 +345,8 @@ if (!HANDS_OK) console.log('e2e-classic: screen steps skipped (macOS and Windows
 // 3. Opening a tab: a link opens in the browser, a bare address is a link, and typing an address into the browser bar
 // goes straight to it. Unsafe targets never reach the browser.
 if (OPEN_OK) await cp('CP-6 open URL/tab: links and bare addresses open, unsafe targets blocked, typed address goes straight', async () => {
+  // A new request: files read by the steps before (hardening) don't make these links ask.
+  made.nextTurn?.();
   const r = await play([
     ['open', { target: 'https://youtube.com/studio' }],
     ['open', { target: 'example.com/docs' }],

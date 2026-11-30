@@ -123,11 +123,13 @@ const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'livebrain-'));
 }
 
 // A risky tool (run_command with rm, an ASK step) raises the same Allow prompt as in Classic: Allow runs it, a no
-// refuses it and tells Gemini so; with skipAllow on, it runs without asking.
-for (const { skipAllow, answer, runs, asks } of [
+// refuses it and tells Gemini so; with skipAllow on, a command that doesn't delete (mv) runs without asking, and
+// (hardening) one that deletes still asks.
+for (const { skipAllow, answer, runs, asks, command = 'rm -f x.txt' } of [
   { skipAllow: false, answer: 'Allow', runs: true, asks: 1 },
   { skipAllow: false, answer: null, runs: false, asks: 1 },
-  { skipAllow: true, answer: null, runs: true, asks: 0 },
+  { skipAllow: true, answer: null, runs: false, asks: 1 },
+  { skipAllow: true, answer: null, runs: true, asks: 0, command: 'mv x.txt y.txt' },
 ]) {
   const dir = tmp();
   fs.writeFileSync(path.join(dir, 'x.txt'), 'hi');
@@ -136,7 +138,7 @@ for (const { skipAllow, answer, runs, asks } of [
   const { t, brain } = setup({ tools });
   await brain.start();
   const s = t.calls[0];
-  callTool(s, 'rm1', 'run_command', { command: 'rm -f x.txt' });
+  callTool(s, 'rm1', 'run_command', { command });
   await until(() => responses(s).length);
   const [r] = responses(s);
   assert.equal(r.id, 'rm1');
