@@ -307,6 +307,8 @@ fn risky_words() -> Vec<String> {
     let mut v: Vec<String> = [
         "delete", "remove", "erase", "destroy", "wipe", "reset", "deactivate", "unsubscribe", "pay", "purchase", "buy", "checkout", "check out",
         "send", "transfer", "withdraw", "uninstall", "empty trash", "discard", "sign out", "log out", "logout", "format", "revoke", "publish",
+        // Hardening: more buttons that commit, approve or share something.
+        "submit", "approve", "accept", "post", "merge", "share",
         "eliminar", "borrar", "pagar", "comprar", "enviar", "cerrar sesion", "cerrar sesión", "supprimer", "effacer", "payer", "acheter", "envoyer",
         "se deconnecter", "se déconnecter", "deconnexion", "déconnexion", "loschen", "löschen", "entfernen", "bezahlen", "kaufen", "senden",
         "abmelden", "excluir", "apagar", "terminar sessao", "terminar sessão", "elimina", "cancella", "paga", "acquista", "invia", "esci",
@@ -337,11 +339,31 @@ const RISKY_CJK: &[&str] = &[
     "삭제", "결제", "구매", "전송", "보내기", "로그아웃",
 ];
 
+// Hardening: "sign" as a word (sign a document), but not "sign in", "sign up" or "sign-in" (the same rule as
+// sign(?![\s-]?(?:in|up|out)…) in safety.mjs; "sign out" is in the word list already).
+fn risky_sign(l: &[char]) -> bool {
+    let p: Vec<char> = "sign".chars().collect();
+    (0..(l.len() + 1).saturating_sub(p.len())).any(|i| {
+        if l[i..i + p.len()] != p[..] || (i > 0 && l[i - 1].is_alphabetic()) || l.get(i + p.len()).is_some_and(|c| c.is_alphabetic()) {
+            return false;
+        }
+        let mut j = i + p.len();
+        if l.get(j).is_some_and(|c| c.is_whitespace() || *c == '-') {
+            j += 1;
+        }
+        let rest: String = l[j.min(l.len())..].iter().take(4).collect();
+        !["in", "up", "out"].iter().any(|w| rest.starts_with(w) && rest[w.len()..].chars().next().is_none_or(|c| !c.is_alphabetic()))
+    })
+}
+
 pub fn risky(s: &str) -> bool {
     if RISKY_CJK.iter().any(|w| s.contains(w)) {
         return true;
     }
     let l: Vec<char> = s.to_lowercase().chars().collect();
+    if risky_sign(&l) {
+        return true;
+    }
     risky_words().iter().any(|w| {
         let p: Vec<char> = w.chars().collect();
         (0..(l.len() + 1).saturating_sub(p.len())).any(|i| {
@@ -807,6 +829,8 @@ pub fn self_test() -> Vec<(&'static str, bool)> {
         ("each wait after a click counts", react_waits(&["click_at", "wait", "click_at", "wait", "take_screenshot"]) == vec![1, 3]),
         ("risky labels need a yes", risky("Delete account") && risky("Place your order") && risky("Cancel my subscription") && risky("Löschen") && risky("削除する")),
         ("everyday labels don't", !risky("Save") && !risky("Undelete") && !risky("Sender name") && !risky("Cancel") && !risky("Payment details")),
+        ("hardening: submit, approve, accept, post, merge, share, sign", risky("Submit") && risky("Approve request") && risky("Accept invite") && risky("Post") && risky("Merge pull request") && risky("Share") && risky("Sign") && risky("Sign document")),
+        ("hardening: sign in and sign up don't", !risky("Sign in") && !risky("Sign-up") && !risky("Signing key") && !risky("Postpone") && !risky("Shared drive")),
         ("cmd is Ctrl on Windows", parse_combo("cmd+a") == Some((MOD_CTRL, 0x41)) && parse_combo("Cmd + S") == Some((MOD_CTRL, 0x53))),
         ("named and symbol keys", parse_combo("return") == Some((0, 0x0D)) && parse_combo("shift+tab") == Some((MOD_SHIFT, 0x09)) && parse_combo("*") == Some((MOD_SHIFT, 0x38)) && parse_combo("+") == Some((MOD_SHIFT, 0xBB))),
         ("cmd++ zooms in, ctrl+end goes to the end", parse_combo("cmd++") == Some((MOD_CTRL | MOD_SHIFT, 0xBB)) && parse_combo("ctrl+end") == Some((MOD_CTRL, 0x23))),
