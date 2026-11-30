@@ -60,8 +60,19 @@ const norm = (s) => String(s ?? '').trim().toLowerCase().replace(/\.app$/, '');
 /** The saved list, cleaned: names (or bundle ids), trimmed, no blanks or repeats, at most 50. */
 export const noCaptureList = (list) => [...new Set((Array.isArray(list) ? list : []).map((x) => String(x ?? '').trim()).filter(Boolean))].slice(0, 50);
 
-/** Whether an app (by name or bundle id) is on the list. */
-export const onNoCapture = (app, list) => { const a = norm(app); return !!a && noCaptureList(list).some((x) => norm(x) === a); };
+/** Whether an app (by name or bundle id) is on the list. A listed name also matches an app whose name has it as
+ *  whole words ("Outlook" is "Microsoft Outlook", "Chrome" is "Google Chrome"), so the exact name isn't needed. */
+export const onNoCapture = (app, list) => {
+  const a = norm(app);
+  if (!a) return false;
+  return noCaptureList(list).some((x) => {
+    const n = norm(x);
+    if (!n) return false;
+    if (n === a) return true;
+    // Whole words only: "Mail" isn't "Mailspring", and a bundle id must match whole.
+    return !/[.]/.test(n) && ` ${a.replace(/[^\p{L}\p{N}]+/gu, ' ')} `.includes(` ${n.replace(/[^\p{L}\p{N}]+/gu, ' ')} `);
+  });
+};
 
 /**
  * Why a capture or window read of `target` is refused, or null. target: 'screen', 'front', 'browser', 'window:<id>' or
